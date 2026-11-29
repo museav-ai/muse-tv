@@ -29,7 +29,8 @@ check '界面回归脚本在仓库里' test -f scripts/run-ui-regression.sh
 if [[ $# -ge 1 ]]; then
   pkg=$1
   step "包 $pkg"
-  check '归档与校验和在' test -f "$pkg/muse-tv-1.9.0-darwin-arm64.zip"
+  version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$pkg/muse-tv.app/Contents/Info.plist")
+  check '归档与校验和在' test -f "$pkg/muse-tv-${version}-darwin-arm64.zip"
   check '校验和通过' bash -c "cd '$pkg' && shasum -a 256 -c SHA256SUMS"
   check '来源 commit 在 main 上' bash -c "git -C '$here' merge-base --is-ancestor \$(python3 -c 'import json;print(json.load(open(\"$pkg/build-info.json\"))[\"commit\"])') origin/main"
   check '签名有效' codesign --verify --deep --strict "$pkg/muse-tv.app"

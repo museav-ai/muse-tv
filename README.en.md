@@ -4,7 +4,7 @@
 
 muse·tv is a macOS desktop app. A short-drama project can hold a dozen episodes, dozens of characters and several scenes, each in its own library instead of one mixed pile. For a simple one-off clip, use a "short video" project.
 
-[Download for macOS Apple Silicon](https://github.com/museav-ai/muse-tv/releases/download/app-v1.9.0/muse-tv-1.9.0-darwin-arm64.zip) · [Release notes](https://github.com/museav-ai/muse-tv/releases/tag/app-v1.9.0) · [Website](https://museav-ai.github.io/muse-tv/) · [中文](README.md)
+[Download for macOS Apple Silicon](https://github.com/museav-ai/muse-tv/releases/latest) · [Release notes](https://github.com/museav-ai/muse-tv/releases/latest) · [Website](https://museav-ai.github.io/muse-tv/) · [中文](README.md)
 
 ## A look inside
 
@@ -92,7 +92,7 @@ Each line of script is one shot. The app generates Chinese voice-over locally, l
 
 | Platform | Status |
 |---|---|
-| macOS Apple Silicon (M-series) | [Download 1.9.0 ZIP](https://github.com/museav-ai/muse-tv/releases/download/app-v1.9.0/muse-tv-1.9.0-darwin-arm64.zip), requires macOS 13 or later |
+| macOS Apple Silicon (M-series) | [Latest macOS release](https://github.com/museav-ai/muse-tv/releases/latest), requires macOS 13 or later |
 | Windows | No package for this version yet |
 | macOS Intel | No package for this version yet |
 
@@ -102,7 +102,7 @@ Unzip and move `muse-tv.app` into Applications. This build is **ad-hoc signed an
 xattr -dr com.apple.quarantine /Applications/muse-tv.app
 ```
 
-The [release page](https://github.com/museav-ai/muse-tv/releases/tag/app-v1.9.0) has SHA256SUMS and build info. Installation is manual; there is no auto-update.
+The [release page](https://github.com/museav-ai/muse-tv/releases/latest) has SHA256SUMS and build info. Installation is manual; there is no auto-update.
 
 ## Before you start
 

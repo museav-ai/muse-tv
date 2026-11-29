@@ -22,6 +22,7 @@ npx --yes tailwindcss@3.4.17 \
 
 pnpm exec vite build
 cp "$SRC/index.html" "$DIST/index.html"
+cp "$HERE/../../../docs/muse-tv-icon.svg" "$DIST/muse-tv-icon.svg"
 cp "$SRC/app.js" "$DIST/app.js"
 cp "$SRC/select.js" "$DIST/select.js"
 

@@ -17,16 +17,16 @@
   <rect x="0" y="0" width="1024" height="1024" rx="232" fill="url(#bg)"/>
   <rect x="0" y="0" width="1024" height="1024" rx="232" fill="url(#beam)"/>
   <rect x="8" y="8" width="1008" height="1008" rx="224" fill="none" stroke="rgba(213,217,223,0.16)" stroke-width="4"/>
-  <!-- 标记：与侧栏 logo 同形（双环 + 十字准星），银白冷光 -->
-  <g transform="translate(252,252) scale(13.684)" fill="none" stroke="#d5d9df" stroke-linecap="round">
-    <circle cx="19" cy="19" r="19" stroke-width="2.2"/>
-    <circle cx="19" cy="19" r="10" stroke-width="2"/>
-    <g fill="#d5d9df" stroke="none">
-      <circle cx="19" cy="19" r="3.4"/>
-      <circle cx="19" cy="4" r="1.9"/>
-      <circle cx="19" cy="34" r="1.9"/>
-      <circle cx="4" cy="19" r="1.9"/>
-      <circle cx="34" cy="19" r="1.9"/>
-    </g>
-  </g>
+  <svg x="124" y="124" width="776" height="776" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Muse TV 磨砂银">
+    <title>M4 卷尾入画 · 磨砂银</title>
+    <defs>
+      <radialGradient id="top-light" gradientUnits="userSpaceOnUse" cx="96" cy="58" r="169" gradientTransform="matrix(1.14 0 0 1 -13 0)">
+        <stop offset="0" stop-color="#F3F5F7"/>
+        <stop offset="0.36" stop-color="#D9DDE2"/>
+        <stop offset="0.78" stop-color="#AEB4BC"/>
+        <stop offset="1" stop-color="#838E9C"/>
+      </radialGradient>
+    </defs>
+    <path d="M38 89Q38 53 74 53H174Q213 53 213 92V151Q213 190 174 190H113Q78 190 63 207Q52 218 45 203L39 181Q36 171 45 165Q69 148 100 148H151Q170 148 170 129V110Q170 95 155 95H100Q81 95 81 113V127H38Z" fill="url(#top-light)"/>
+  </svg>
 </svg>
