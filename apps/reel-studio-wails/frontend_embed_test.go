@@ -43,7 +43,7 @@ func TestFrontendDistIsInSync(t *testing.T) {
 
 // 嵌入二进制的前端资源要完整：少一个文件，装出来的 app 就少一块界面。
 func TestEmbeddedFrontendHasAllFiles(t *testing.T) {
-	want := []string{"index.html", "app.js", "app.css", "cast.js", "select.js"}
+	want := []string{"index.html", "app.js", "app.css", "cast.js", "select.js", "muse-tv-icon.svg"}
 	for _, name := range want {
 		if _, err := fs.Stat(assets, "frontend/dist/"+name); err != nil {
 			t.Errorf("嵌入资源缺 %s：%v", name, err)
