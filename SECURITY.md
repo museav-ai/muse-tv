@@ -19,5 +19,5 @@ muse·tv 是本地 CLI，**不上传任何素材、音频或成片**。需要留
 
 ## 密钥
 
-`museav` 后端通过 `cs kyvault run` 注入 API key，明文不落盘、不进 argv、不进 shell history。
+`museav` 后端在服务端注入 API key，明文不落盘、不进 argv、不进 shell history。
 仓库里不含任何凭据。

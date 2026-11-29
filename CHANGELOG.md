@@ -528,7 +528,7 @@ description 与 keywords（`vue` `vite` `monorepo` 三个随工作台进来的�
 
 - **缩略图 / 分镜帧理解接入 mlx-vlm-kit** — 缩略图选帧和分镜帧内容判断改走本机共享识图 CLI(避免每仓装一遍 VLM 权重)。详见 `studio/README.md`。
 - **完整英文 README**(`README.en.md`) — GitHub 仓库首页自动识别为英文版,与中文版镜像。
-- **`pnpm pub`** — 用 `secret://npm/kubor-company-publish`(kubor 公司 NPM PAT,expiry 2026-12-20,scopes `package:write` + `org:write`)走 `cs kyvault run` 发布,密钥不落 CLI 历史。
+- **`pnpm pub`** — 通过 npm 认证发布,密钥不落 CLI 历史。
 
 ### 运维
 
