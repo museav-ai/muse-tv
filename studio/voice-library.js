@@ -3,7 +3,38 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&a
 const platforms = [{ key: 'channels', label: '视频号' }, { key: 'xiaohongshu', label: '小红书' }, { key: 'landscape', label: '横屏讲解' }]
 // 声音是全局资产：所有项目共用这份库；项目表单里只做选择与试听。
 export function voiceLibrary({ api, message, connections, refresh }) {
-  let recorder, recordStream, recordTimer, voices = [], pendingAudio, previewUrl, source = 'import', saving = false
+  let recorder, recordStream, recordTimer, voices = [], pendingAudio, previewUrl, source = 'import', saving = false, modelPollTimer
+  async function refreshModelStatus() {
+    const statusEl = $('voice-model-status')
+    const dlBtn = $('download-voice-model')
+    if (!statusEl || !dlBtn) return
+    try {
+      const m = await api('/api/voice/model')
+      if (m.downloading) {
+        statusEl.textContent = `正在下载本地模型：${m.currentModel || 'Base-1.7B-8bit'}…`
+        dlBtn.hidden = false
+        dlBtn.disabled = true
+        clearTimeout(modelPollTimer)
+        modelPollTimer = setTimeout(refreshModelStatus, 2000)
+        return
+      }
+      dlBtn.disabled = false
+      if (m.error) {
+        statusEl.textContent = `本地模型下载失败：${m.error}`
+        dlBtn.hidden = false
+        return
+      }
+      if (m.installedNames?.length) {
+        statusEl.textContent = `本地模型已就绪：${m.installedNames.join('、')}`
+        dlBtn.hidden = m.ready
+      } else {
+        statusEl.textContent = '未检测到本地语音模型（需要 Base-1.7B-8bit）'
+        dlBtn.hidden = false
+      }
+    } catch {
+      statusEl.textContent = '暂时无法检查本地语音模型'
+    }
+  }
   function stopRecording() {
     clearTimeout(recordTimer)
     if (recorder?.state === 'recording') recorder.stop()
@@ -39,6 +70,20 @@ export function voiceLibrary({ api, message, connections, refresh }) {
   $('open-voice-library').onclick = openLibrary
   $('sidebar-voice-library').onclick = openLibrary
   $('library-refresh').onclick = load
+  if ($('check-voice-model')) $('check-voice-model').onclick = refreshModelStatus
+  if ($('download-voice-model')) {
+    $('download-voice-model').onclick = async () => {
+      try {
+        $('download-voice-model').disabled = true
+        await api('/api/voice/model/download', { method: 'POST', body: JSON.stringify({}) })
+        refreshModelStatus()
+      } catch (error) {
+        $('download-voice-model').disabled = false
+        message(error.message, true)
+      }
+    }
+  }
+  refreshModelStatus()
   $('library-sample').addEventListener('error', () => message('这份样音暂时无法播放，可稍后重试。', true))
   $('voice-library-list').onclick = async event => {
     const play = event.target.closest('[data-play]')

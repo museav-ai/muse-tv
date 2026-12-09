@@ -1,8 +1,10 @@
 import http from 'node:http'
-import { createReadStream, statSync, readFileSync, readdirSync } from 'node:fs'
+import { createReadStream, statSync, readFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs'
+import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { locateVoxcraft } from '../voxcraft-locate.mjs'
 import { createStore, id, now } from './store.mjs'
 import { createProviders } from './providers.mjs'
 import { sherpaEngine } from './sherpa.mjs'
@@ -25,6 +27,65 @@ const templateNames = readdirSync(templates).filter(f => f.endsWith('.html') && 
 const uuid = /^[a-f\d-]{36}$/
 // 转场白名单跟着界面走（settings.mjs 是唯一定义处）
 const TRANSITION_VALUES = new Set(SETTING_SCHEMA.transition.options.map(o => o.value))
+const VOICE_MODELS = [
+  { name: 'Base-1.7B-8bit', repo: 'mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit' },
+  { name: 'VoiceDesign-1.7B-8bit', repo: 'mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit' },
+]
+const voiceModelDownload = { active: false, currentModel: '', error: '' }
+function voiceModelsRoot() {
+  const museRoot = join(homedir(), '.muse-tv', 'voice', 'models-mlx')
+  const legacyRoot = join(homedir(), '.voxflow', 'models-mlx')
+  return existsSync(museRoot) || !existsSync(legacyRoot) ? museRoot : legacyRoot
+}
+function inspectVoiceModels() {
+  const root = voiceModelsRoot()
+  const models = VOICE_MODELS.map(m => {
+    const dir = join(root, m.name)
+    let installed = false
+    try { installed = existsSync(dir) && readdirSync(dir).length > 0 } catch { installed = false }
+    return { name: m.name, repo: m.repo, installed, path: dir }
+  })
+  const installedNames = models.filter(m => m.installed).map(m => m.name)
+  return {
+    ready: models.some(m => m.name === 'Base-1.7B-8bit' && m.installed),
+    installedNames,
+    models,
+    downloading: voiceModelDownload.active,
+    currentModel: voiceModelDownload.currentModel,
+    error: voiceModelDownload.error,
+  }
+}
+function startVoiceModelDownload(targetName) {
+  if (voiceModelDownload.active) return inspectVoiceModels()
+  const root = voiceModelsRoot()
+  mkdirSync(root, { recursive: true })
+  const missing = inspectVoiceModels().models.filter(m => !m.installed && (!targetName || m.name === targetName))
+  const queue = missing.length ? missing : VOICE_MODELS.filter(m => !targetName || m.name === targetName)
+  const located = locateVoxcraft()
+  const py = located.home ? join(located.home, '.venv', 'bin', 'python') : 'python3'
+  voiceModelDownload.active = true
+  voiceModelDownload.error = ''
+  const next = () => {
+    const item = queue.shift()
+    if (!item) { voiceModelDownload.active = false; voiceModelDownload.currentModel = ''; return }
+    voiceModelDownload.currentModel = item.name
+    const code = 'import sys; from huggingface_hub import snapshot_download; snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2])'
+    const child = spawn(py, ['-c', code, item.repo, join(root, item.name)], { stdio: ['ignore', 'ignore', 'pipe'] })
+    let err = ''
+    child.stderr?.on('data', d => { err += d; if (err.length > 4000) err = err.slice(-2000) })
+    child.on('exit', code => {
+      if (code !== 0) {
+        voiceModelDownload.active = false
+        voiceModelDownload.currentModel = ''
+        voiceModelDownload.error = redact(err.trim() || `下载 ${item.name} 失败（退出码 ${code}）`).slice(0, 200)
+        return
+      }
+      next()
+    })
+  }
+  next()
+  return inspectVoiceModels()
+}
 function fail(message, status = 400) { throw Object.assign(new Error(message), { status }) }
 
 /** 自定义通道给界面看的清单：不含密钥，只说这条通道的密钥从哪来、有没有配 */
@@ -239,6 +300,9 @@ export function createStudio({ root = process.env.REEL_STUDIO_HOME || join(homed
         const { bytes } = await download(`${process.env.REEL_VOXFLOW_URL || 'http://127.0.0.1:8866'}/api/persona-audio?key=${encodeURIComponent(key)}`, 20 * 1024 * 1024)
         res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': bytes.length }); return res.end(bytes)
       }
+      if (req.method === 'GET' && path === '/api/voice/model') {
+        return json(res, 200, inspectVoiceModels())
+      }
       if (req.method === 'GET' && path === '/api/voices') {
         const provider = await backend.status()
         const voices = (provider.voice?.personas || []).map(p => ({ persona: p.key, name: p.name, hasSample: p.hasSample !== false, hints: [], note: '' }))
@@ -302,6 +366,9 @@ export function createStudio({ root = process.env.REEL_STUDIO_HOME || join(homed
         }
         let input
         try { input = JSON.parse((await body(req)).toString()) } catch (error) { if (error.status) throw error; fail('无效 JSON') }
+        if (path === '/api/voice/model/download') {
+          return json(res, 202, startVoiceModelDownload(String(input?.name || '').trim()))
+        }
         if (path === '/api/voice/hints') {
           // 平台适配标记（全局）：某个音色适合哪些发布平台，方便选声音时判断。
           const persona = String(input.persona || '').slice(0, 200)
