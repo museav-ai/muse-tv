@@ -1,0 +1,2067 @@
+"""VoxFlow 声流 Web UI — FastAPI 后端
+
+启动方式:
+    .venv/bin/python -m web.app
+    或
+    .venv/bin/voice web
+"""
+
+import os
+import sys
+import json
+import re
+import shutil
+import threading
+import time
+import queue as queue_mod
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from urllib.parse import quote
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+# ── 路径设置 ──────────────────────────────────────────────
+# 代码和数据分开：代码在项目目录，数据在 ~/.voxflow。
+# 混在一起的话，换个目录 clone、git clean 一下，音色和歌就没了 ——
+# 代码 git clone 随时能拿，数据没了就没了，两者不该同生共死。
+# 真源见 core/paths.py。
+_PROJECT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_PROJECT_DIR))
+
+from core.exe import find_exe as _find_exe  # 外部命令一律走它，见 core/exe.py
+from core.paths import (  # noqa: E402
+    DATA_DIR, OUT_DIR, TEMP_DIR, REF_DIR, MODELS_MLX_DIR,
+    PERSONAS_FILE, SCRIPTS_FILE, PROJECT_DIR, ensure_dirs,
+)
+
+from core import obs  # noqa: E402
+from core import voice_library as vlib  # noqa: E402
+
+# BASE_DIR 是数据根 —— personas.json 里的 ref 存的是相对它的路径
+BASE_DIR = DATA_DIR
+ensure_dirs()
+
+# 建表 + 清过期日志。都是幂等的，放启动路径上跑一次比另起一个定时器省事得多。
+try:
+    from core import db as _db  # noqa: E402
+    _db.init()
+except Exception as _e:  # 库起不来不该让服务起不来 —— 台账坏了合成还能用
+    obs.log("db_init_failed", level="error", error=str(_e))
+obs.prune_logs()
+
+# 版本号的唯一来源是 pyproject.toml。之前这个文件里硬编码了三处
+# （FastAPI title、启动日志、发给中台的 User-Agent），发版时改一处漏两处，
+# 于是日志里写着 0.3.0、接口文档写着 0.2.0，排查时根本不知道跑的是哪版。
+# 先读 pyproject.toml 而不是 importlib.metadata：这是个用 editable install
+# 装的本地工具，metadata 是**安装那一刻的快照**，改了 pyproject 也不会更新
+# （实测改成 0.4.0 后 metadata 仍报 0.3.0）。源码文件才是跑着的那份代码的真源。
+try:
+    import tomllib  # noqa: E402
+    VERSION = tomllib.loads(
+        (_PROJECT_DIR / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]["version"]
+except Exception:
+    try:
+        from importlib.metadata import version as _pkg_version  # noqa: E402
+        VERSION = _pkg_version("voxflow")
+    except Exception:
+        # 读不到就说 unknown —— 比写一个可能已经过期的常量诚实。
+        VERSION = "unknown"
+
+obs.log("server_start", version=VERSION)
+
+# ── 引擎单例（懒加载） ────────────────────────────────────
+_engine_lock = threading.Lock()
+_persona_registration_lock = threading.Lock()
+_preset_submit_lock = threading.Lock()
+_base_engine = None
+_design_engine = None
+_processor = None
+_model_status = {"base": False, "design": False, "loading": False, "error": ""}
+
+# ── 异步任务队列 ──────────────────────────────────────────
+_task_queue: queue_mod.Queue = queue_mod.Queue()
+_tasks: dict[str, dict] = {}  # task_id -> task info
+_tasks_lock = threading.Lock()
+_worker_started = False
+
+
+def _submit_task(task_type: str, label: str, params: dict) -> str:
+    """提交一个异步任务，返回 task_id"""
+    task_id = uuid.uuid4().hex[:8]
+    task = {
+        "id": task_id,
+        "type": task_type,  # "clone" | "design"
+        "label": label,
+        "status": "queued",  # queued | running | done | error | cancelled
+        "progress": 0,       # 0-100
+        "stage": "",         # "加载模型中..." | "生成音频中..." | ""
+        "params": params,
+        "result": None,      # 成功时的返回数据
+        "error": None,       # 失败时的错误信息
+        "created_at": datetime.now().strftime("%H:%M:%S"),
+        "completed_at": None,
+    }
+    with _tasks_lock:
+        _tasks[task_id] = task
+    _task_queue.put(task_id)
+    _ensure_worker()
+    return task_id
+
+
+def _update_task(task_id: str, **kwargs):
+    """更新任务状态"""
+    with _tasks_lock:
+        if task_id not in _tasks:
+            return
+        _tasks[task_id].update(kwargs)
+
+
+def _ensure_worker():
+    """确保 worker 线程已启动"""
+    global _worker_started
+    if _worker_started:
+        return
+    _worker_started = True
+    t = threading.Thread(target=_task_worker, daemon=True)
+    t.start()
+
+
+def _audio_seconds_of(task: dict) -> float:
+    """
+    任务产出的音频有多长（秒）。量不出来就返回 0，调用方退回按「次」计。
+
+    用 soundfile 读文件头而不是整段读进来：只要 frames/samplerate 两个数，
+    没必要为了算个时长把几十 MB 的 wav 解码一遍。
+    """
+    res = (task.get("result") or {})
+    names = res.get("files") or ([res["filename"]] if res.get("filename") else [])
+    total = 0.0
+    for n in names:
+        try:
+            import soundfile as sf  # noqa: PLC0415
+            path = n if os.path.isabs(n) else str(OUT_DIR / n)
+            info = sf.info(path)
+            total += info.frames / info.samplerate
+        except Exception:
+            continue
+    return round(total, 2)
+
+
+def _task_worker():
+    """后台 worker：从队列取任务执行"""
+    while True:
+        task_id = _task_queue.get()
+        if task_id is None:
+            break
+        with _tasks_lock:
+            task = _tasks.get(task_id)
+            if task is None or task["status"] == "cancelled":
+                continue
+            task["status"] = "running"
+
+        # 计量埋在 worker 这一层，不埋在每个 _run_*_task 里：四种任务都从这里过，
+        # 埋一处覆盖全部，将来加第五种任务也自动被计上。
+        _t0 = time.perf_counter()
+        _err = ""
+        try:
+            if task["type"] == "clone":
+                _run_clone_task(task_id, task["params"], _update_task)
+            elif task["type"] == "design":
+                _run_design_task(task_id, task["params"], _update_task)
+            elif task["type"] == "dialogue":
+                _run_dialogue_task(task_id, task["params"], _update_task)
+        except Exception as e:
+            _err = str(e)
+            _update_task(task_id, status="error", error=_err,
+                         completed_at=datetime.now().strftime("%H:%M:%S"))
+            obs.log("task_failed", level="error", task_type=task["type"],
+                    task_id=task_id, label=task.get("label", ""), error=_err[:2000])   # 别再截到 300：真正的错因常在后半段
+        finally:
+            # 本地 TTS 单价是 0，但**量**要记 —— 「本月本地合成了多少秒」
+            # 乘上对标商业 API 的单价，就是本地方案实际省下的钱。
+            # 不记量的话，这个工具最大的价值恰好是唯一看不见的那个。
+            _audio_s = _audio_seconds_of(task)
+            obs.meter("tts", task["type"], qty=_audio_s or 1, credits=0,
+                      track_id="", duration_ms=int((time.perf_counter() - _t0) * 1000),
+                      ok=not _err, unit="seconds" if _audio_s else "calls")
+
+
+def _run_dialogue_task(task_id: str, params: dict, update_fn):
+    """执行多角色剧本对话合成任务"""
+    import torch
+    from core.modes.cloner import CloneMode
+    from core.modes.dialogue import DialogueMode
+
+    update_fn(task_id, progress=10, stage="加载 Base 模型中...")
+    engine = _get_base_engine()
+    processor = _get_processor()
+    cloner = CloneMode(engine, processor)
+    dialogue = DialogueMode(engine, processor, cloner)
+
+    update_fn(task_id, progress=30, stage="生成剧本音频中...")
+    torch.manual_seed(42)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(42)
+
+    final_path = dialogue.run(params)
+    out_filename = os.path.basename(final_path)
+
+    update_fn(
+        task_id,
+        progress=100,
+        stage="完成",
+        status="done",
+        result={
+            "ok": True,
+            "filename": out_filename,
+            "urls": [f"/api/audio/{out_filename}"],
+            "files": [out_filename]
+        },
+        completed_at=datetime.now().strftime("%H:%M:%S")
+    )
+
+
+def _run_clone_task(task_id: str, params: dict, update_fn):
+    """执行克隆合成任务"""
+    import soundfile as sf
+    import torch
+    from core.modes.cloner import CloneMode
+    from core.utils import get_persona_map, get_persona_cn
+
+    req = CloneRequest(**params)
+    if not req.text.strip():
+        raise ValueError("文本不能为空")
+    if len(req.text) > 400:
+        raise ValueError(f"文本过长（{len(req.text)} > 400 字）")
+
+    persona_map = get_persona_map()
+    if req.persona not in persona_map:
+        raise ValueError(f"音色 {req.persona} 未注册")
+
+    pdata = persona_map[req.persona]
+    if not isinstance(pdata, dict):
+        pdata = {}
+    display_name = get_persona_cn(req.persona)
+
+    # 解析参考音频
+    ref_path = None
+    if req.reference_audio:
+        p = Path(req.reference_audio)
+        if not p.is_absolute():
+            p = BASE_DIR / req.reference_audio
+        if p.exists():
+            ref_path = p
+    if not ref_path:
+        ref_rel = pdata.get("ref", "")
+        if ref_rel:
+            p = BASE_DIR / ref_rel
+            if p.exists():
+                ref_path = p
+    if not ref_path:
+        raise ValueError(
+            f"音色 {req.persona} 未找到参考音频。"
+            f"请先上传参考音频"
+        )
+
+    # 构建指令：只给「本次的」语气/情绪。personas.json 里的 instruction 由
+    # CloneMode 自己合 —— 两边各合一次会把指令写两遍。
+    if req.emotion_priority:
+        final_instruct = (req.tone or req.emotion or "").strip()
+    else:
+        final_instruct = " ".join(
+            filter(None, [req.tone or "", req.emotion or ""])
+        ).strip()
+
+    # 加载引擎
+    update_fn(task_id, progress=10, stage="加载模型中...")
+    engine = _get_base_engine()
+    processor = _get_processor()
+    cloner = CloneMode(engine, processor)
+
+    update_fn(task_id, progress=30, stage="生成音频中...")
+    torch.manual_seed(42)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(42)
+
+    wavs, sr = cloner.run(
+        persona=req.persona,
+        text=req.text,
+        lang="Chinese",
+        instruct=final_instruct,
+        emotion_priority=req.emotion_priority,
+        allow_ref_fallback=True,
+        reference_audio=str(ref_path),
+    )
+
+    update_fn(task_id, progress=80, stage="保存文件中...")
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    safe_name = re.sub(r"[^\w\u4e00-\u9fff-]", "_", display_name)
+    out_filename = f"[克隆]{safe_name}_{ts}.wav"
+    out_path = OUT_DIR / out_filename
+    sf.write(str(out_path), wavs[0], sr)
+    processor.apply_post_tuning(str(out_path))
+
+    update_fn(task_id, progress=100, stage="完成",
+              status="done",
+              result={
+                  "ok": True,
+                  "filename": out_filename,
+                  "url": f"/api/audio/{out_filename}",
+                  "persona": display_name,
+                  "text": req.text,
+              },
+              completed_at=datetime.now().strftime("%H:%M:%S"))
+
+
+def _run_design_task(task_id: str, params: dict, update_fn):
+    """执行音色设计任务"""
+    import soundfile as sf
+    from core.modes.designer import DesignMode
+    req = DesignRequest(**params)
+    if not (req.tone or req.emotion):
+        raise ValueError("必须提供 tone 或 emotion")
+    if not req.text.strip():
+        req.text = "这是一段用于音色建模的短句，请保持自然呼吸。"
+    if len(req.text) > 45:
+        raise ValueError(f"设计文本过长（{len(req.text)} > 45 字）")
+
+    instruct = " ".join(p.strip() for p in [req.tone, req.emotion] if p.strip())
+
+    from contextlib import nullcontext
+    # 模板生成持跨进程锁并在锁内复查「已生成」：CLI 同时跑同一模板时只放行一个。
+    guard = vlib.preset_generation_lock(req.voice_name, DATA_DIR) if req.preset_name else nullcontext()
+    try:
+        with guard:
+            update_fn(task_id, progress=10, stage="加载模型中...")
+            engine = _get_design_engine()
+            processor = _get_processor()
+            designer = DesignMode(engine, processor)
+
+            update_fn(task_id, progress=30, stage="设计音色中...")
+            wavs, sr = designer.run(text=req.text, lang="Chinese", instruct=instruct)
+
+            update_fn(task_id, progress=80, stage="保存文件中...")
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_filename = vlib.design_filename(req.voice_name, ts)
+            out_path = OUT_DIR / out_filename
+            sf.write(str(out_path), wavs[0], sr)
+            processor.apply_design_cleanup(str(out_path))
+            # Retain the exact utterance for a later, post-audition commit (also after restart).
+            vlib.write_design_sidecar(out_path, req.text)
+    except vlib.Conflict as exc:
+        raise ValueError(str(exc)) from exc
+
+    result = {
+        "ok": True,
+        "filename": out_filename,
+        "url": f"/api/audio/{out_filename}",
+        "voice_name": req.voice_name,
+    }
+
+    if req.commit:
+        try:
+            saved = design_commit(DesignCommitRequest(filename=out_filename, voice_name=req.voice_name,
+                                                      instruction=instruct, ref_text=req.text))
+            result["committed"] = True
+            result["persona_key"] = saved["persona_key"]
+        except HTTPException as exc:
+            # The generated file remains available in the library even if the name conflicts.
+            result["commit_error"] = str(exc.detail)
+
+    update_fn(task_id, progress=100, stage="完成",
+              status="done",
+              result=result,
+              completed_at=datetime.now().strftime("%H:%M:%S"))
+
+
+# ── 本地模型目录（唯一出处）─────────────────────────────────
+#
+# 2026-09-14 迁 Apple MLX 后模型换成 8-bit 版、挪到 models-mlx/。而下面这几处
+# （就绪判定 / 下载中判定 / 进度 / 顶栏探针）原来各自把
+# `MODELS_DIR / "<类型>-1.7B"` 拼了一遍，迁移时全漏改 —— 后果是 Web 上点
+# 「下载模型」会去下 8.4 GB 的 PyTorch 权重，下完判定说「就绪」、引擎却去
+# models-mlx 找，直接 RuntimeError。所以收成一个函数，路径只在这里拼。
+def _model_dir(model_type: str) -> Path:
+    return MODELS_MLX_DIR / f"{model_type}-1.7B-8bit"
+
+
+def _incomplete_files(p: Path) -> list:
+    """还没下完的临时文件。
+
+    **递归找**，因为两个下载器的临时文件落点不同：
+    huggingface_hub 带 `--local-dir` 时写 `<dir>/.cache/huggingface/download/*.incomplete`，
+    modelscope 写 `<dir>/*.incomplete`。只看顶层会漏掉前者，
+    表现为「正在下载」被显示成「未下载」。
+    """
+    return list(p.rglob("*.incomplete"))
+
+
+def _check_model_dir(model_type: str) -> bool:
+    """检查模型是否下载完成（不是 .incomplete 文件）"""
+    p = _model_dir(model_type)
+    if not p.exists():
+        return False
+    # 检查是否有完整的 model.safetensors（不是 .incomplete）
+    safetensors = list(p.glob("*.safetensors"))
+    return len(safetensors) > 0 and not _incomplete_files(p)
+
+
+def _model_downloading(model_type: str) -> bool:
+    """检查模型是否正在下载"""
+    p = _model_dir(model_type)
+    if not p.exists():
+        return False
+    return bool(_incomplete_files(p))
+
+
+def _get_processor():
+    global _processor
+    if _processor is None:
+        from core.processor import AudioProcessor
+        _processor = AudioProcessor(str(BASE_DIR))
+    return _processor
+
+
+def _get_base_engine():
+    """懒加载 Base 引擎（克隆模式用）"""
+    global _base_engine, _model_status
+    if _base_engine is not None:
+        return _base_engine
+
+    with _engine_lock:
+        if _base_engine is not None:
+            return _base_engine
+        if not _check_model_dir("Base"):
+            raise RuntimeError(
+                f"Base 模型未下载。请先运行 install.sh 或手动下载:\n"
+                f"  hf download mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit "
+                f"--local-dir {_model_dir('Base')}"
+            )
+        from core.engine import TTSBaseEngine
+        print("🚀 正在加载 Base-1.7B 引擎...")
+        _base_engine = TTSBaseEngine("Base", "1.7B")
+        _model_status["base"] = True
+        print("✅ Base 引擎就绪")
+        return _base_engine
+
+
+def _get_design_engine():
+    """懒加载 VoiceDesign 引擎（设计模式用）"""
+    global _design_engine, _model_status
+    if _design_engine is not None:
+        return _design_engine
+
+    with _engine_lock:
+        if _design_engine is not None:
+            return _design_engine
+        if not _check_model_dir("VoiceDesign"):
+            raise RuntimeError(
+                f"VoiceDesign 模型未下载。请手动下载:\n"
+                f"  hf download mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit "
+                f"--local-dir {_model_dir('VoiceDesign')}"
+            )
+        from core.engine import TTSBaseEngine
+        print("🚀 正在加载 VoiceDesign-1.7B 引擎...")
+        _design_engine = TTSBaseEngine("VoiceDesign", "1.7B")
+        _model_status["design"] = True
+        print("✅ VoiceDesign 引擎就绪")
+        return _design_engine
+
+
+# ── Pydantic 模型 ─────────────────────────────────────────
+class CloneRequest(BaseModel):
+    persona: str
+    text: str
+    tone: Optional[str] = ""
+    emotion: Optional[str] = ""
+    emotion_priority: bool = False
+    reference_audio: Optional[str] = None
+
+
+class DesignRequest(BaseModel):
+    voice_name: str
+    text: str = "这是一段用于音色建模的短句，请保持自然呼吸。"
+    tone: str = ""
+    emotion: str = ""
+    commit: bool = False
+    preset_name: str = ""
+
+
+class ScriptSaveRequest(BaseModel):
+    # title 可空 —— 下方 save_script 里 `req.title.strip() or req.content[:20]`
+    # 就是为「没填标题」兜底的，但模型里标 required 会让前端少传 title 时
+    # 直接 422，兜底逻辑永远走不到。
+    title: str = ""
+    content: str
+
+
+# ── FastAPI 应用 ──────────────────────────────────────────
+app = FastAPI(title="VoxFlow 声流", version=VERSION)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def _observe(request, call_next):
+    """
+    每个 API 请求记一条耗时 + 失败时记一条错误日志。
+
+    为什么按「方法 + 路由模板」而不是完整 URL 聚合：/api/audio/xxx.wav 每个文件
+    一个 URL，按完整路径分组的话指标表会被几百个只出现一次的 key 撑爆，
+    什么也看不出来。这里只取前三段做 key，够区分端点又不会爆。
+
+    静态资源不记 —— 它们量大、恒定成功、耗时只反映磁盘，混进来会把
+    真正的 API 分位数稀释掉。
+    """
+    path = request.url.path
+    if not path.startswith("/api/"):
+        return await call_next(request)
+    key = f"{request.method} /" + "/".join(path.strip("/").split("/")[:3])
+    t0 = time.perf_counter()
+    status = 500
+    try:
+        resp = await call_next(request)
+        status = resp.status_code
+        return resp
+    except Exception as e:
+        obs.log("request_error", level="error", route=key, error=str(e)[:300],
+                error_type=type(e).__name__)
+        raise
+    finally:
+        ms = (time.perf_counter() - t0) * 1000
+        obs.record_latency(key, ms, ok=status < 500)
+        # 只有慢请求和失败请求写日志。全量写的话一天几万行，
+        # 真正要找的那条反而被淹掉了 —— 量的信息已经在 metrics 里。
+        if status >= 400 or ms > 3000:
+            obs.log("request", level="warn" if status >= 400 else "info",
+                    route=key, status=status, ms=round(ms, 1))
+
+class _NoCacheStaticFiles(StaticFiles):
+    """
+    本地工具的静态文件服务：一律不缓存。
+
+    这是个跑在 127.0.0.1 的单用户桌面工具，不是公网站点。HTTP 缓存那一整套
+    （长缓存 + 内容哈希 + 分层策略）解决的是「跨网络重复下载」和「CDN 回源」，
+    本地环回连接上这两件事都不存在 —— 收益是零，代价却是实打实的：
+    改了 logo 页面还是旧的，改了前端要硬刷新，每次都得先怀疑一遍是不是缓存。
+
+    所以不分层、不区分构建产物和品牌资产，全部 no-store。
+    """
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+
+_STATIC_DIR = Path(__file__).parent / "static"
+# ⚠️ 这个 if 是必须的：web/static/ 是**前端构建产物**，在 .gitignore 里，
+# 所以全新 clone 里根本不存在。而 StaticFiles 在目录缺失时**于 import 期直接抛**
+# `RuntimeError: Directory '...' does not exist` —— 后果有两层：
+#   1. `voice web` 还没起来就崩在一句看不懂的报错上（install.sh 在没装 npm 时
+#      会跳过前端构建，所以这条路径是真实可达的）
+#   2. CI 里 `from web.app import ...` 直接炸，徽章因此一直是红的
+# 下面 /assets 那处本来就用了同样的 `is_dir()` 写法，这里当初漏了。
+# 缺 index.html 时由 index() 给出能照着做的提示，见那里。
+if _STATIC_DIR.is_dir():
+    app.mount("/static", _NoCacheStaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+# index.html 里的 logo 走 /assets/branding/...，但此前只挂了 /static，
+# 于是首页左上角 logo 一直是碎图（README 里的截图也就跟着碎）。
+_ASSETS_DIR = Path(__file__).parent.parent / "assets"
+if _ASSETS_DIR.is_dir():
+    app.mount("/assets", _NoCacheStaticFiles(directory=str(_ASSETS_DIR)), name="assets")
+
+
+# ── 页面路由 ──────────────────────────────────────────────
+@app.get("/")
+def index():
+    # 入口页也不缓存 —— 它缓存了，整个前端就都停在旧版本上，
+    # 后面所有资源无论怎么改都看不到。
+    page = _STATIC_DIR / "index.html"
+    if not page.exists():
+        # 前端没构建过。给一句能照着做的提示，而不是丢一个 500 让人猜
+        # （更不该像以前那样在 import 期就抛 RuntimeError）。
+        return JSONResponse(
+            {
+                "error": "前端未构建",
+                "detail": "在 web/ui 目录下运行 npm install && npm run build",
+                "hint": "或直接跑 ./install.sh（装了 Node.js 时它会自动构建）",
+            },
+            status_code=503,
+        )
+    return FileResponse(str(page), headers={"Cache-Control": "no-store"})
+
+
+# ── API 路由 ──────────────────────────────────────────────
+def _model_download_progress(model_type: str) -> dict:
+    """检查模型下载进度"""
+    p = _model_dir(model_type)
+    # MLX 8-bit 版单模型约 2.9 GB（PyTorch 原生是 4.2 GB）——
+    # 这个数只用来算百分比，写大了会让进度条永远到不了头。
+    expected_size = 2_900_000_000
+    if not p.exists():
+        return {"downloading": False, "downloaded_mb": 0, "total_mb": round(expected_size / 1024 / 1024), "percent": 0}
+    incomplete = _incomplete_files(p)
+    complete = list(p.glob("*.safetensors"))
+    if incomplete:
+        size = sum(f.stat().st_size for f in incomplete)
+        return {
+            "downloading": True,
+            "downloaded_mb": round(size / 1024 / 1024),
+            "total_mb": round(expected_size / 1024 / 1024),
+            "percent": round(size / expected_size * 100),
+        }
+    if complete:
+        size = sum(f.stat().st_size for f in complete)
+        return {
+            "downloading": False,
+            "downloaded_mb": round(size / 1024 / 1024),
+            "total_mb": round(size / 1024 / 1024),
+            "percent": 100,
+        }
+    return {"downloading": False, "downloaded_mb": 0, "total_mb": round(expected_size / 1024 / 1024), "percent": 0}
+
+
+@app.get("/api/status")
+def get_status():
+    """检查模型和系统状态"""
+    base_prog = _model_download_progress("Base")
+    design_prog = _model_download_progress("VoiceDesign")
+    return {
+        "base_model": _check_model_dir("Base"),
+        "design_model": _check_model_dir("VoiceDesign"),
+        "base_downloading": base_prog["downloading"],
+        "design_downloading": design_prog["downloading"],
+        "base_progress": base_prog,
+        "design_progress": design_prog,
+        "base_loaded": _base_engine is not None,
+        "design_loaded": _design_engine is not None,
+        "loading": _model_status["loading"],
+        "error": _model_status["error"],
+    }
+
+
+def _find_preset_audio_file(voice_name: str) -> Optional[Path]:
+    """寻找预设对应的最新生成样音文件（规则见 core/voice_library.py）"""
+    return vlib.find_preset_audio(voice_name, DATA_DIR)
+
+
+def _scan_design_presets() -> list:
+    """全部设计模板及生成状态；用户模板目录与内置目录都扫。"""
+    result = []
+    for p in vlib.scan_design_presets(DATA_DIR, PROJECT_DIR):
+        result.append({k: p[k] for k in ("voice_name", "config_file", "tone", "emotion", "text", "has_generated")}
+                      | {"audio_url": f"/api/preset-audio?voice_name={quote(p['voice_name'])}"
+                         if p["has_generated"] else None})
+    return result
+
+
+# ── 可观测性：健康 / 指标 / 日志 / 成本 ────────────────────
+#
+# 四个端点分工明确，别合并成一个大而全的 /api/debug：
+#   health     现在能不能干活（给人和监控看的红绿灯）
+#   metrics    快不快、错多少（性能回归）
+#   logs       刚才为什么失败（排查）
+#   economics  花了多少、回本没有（生意）
+# 合成一个的话，想看一眼健康状态得等它把日志和聚合查询也跑完。
+
+@app.get("/api/health")
+def health():
+    """
+    深度健康检查。**不是** ping —— ping 只能证明进程还在，
+    而这里真正会坏的是磁盘满了、库锁了、模型没下完。
+
+    三档而不是布尔：degraded 是最有用的那一档（还能出歌但快没空间了），
+    只有 ok/down 两档的话，degraded 会被算成 ok，等发现时已经是 down。
+    """
+    checks = {}
+
+    # 库：真的读一次，不是看文件在不在
+    try:
+        from core import db
+        with db.connect() as c:
+            n = c.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+        checks["database"] = {"ok": True, "detail": f"{n} 首作品在库"}
+    except Exception as e:
+        checks["database"] = {"ok": False, "detail": f"{type(e).__name__}: {str(e)[:80]}"}
+
+    # 数据目录可写：只读挂载 / 权限错乱时，症状是「合成成功但没有文件」，
+    # 极难猜。这里直接写一个字节验证。
+    try:
+        probe = DATA_DIR / ".health_probe"
+        probe.write_text("1")
+        probe.unlink()
+        checks["data_dir"] = {"ok": True, "detail": str(DATA_DIR)}
+    except Exception as e:
+        checks["data_dir"] = {"ok": False, "detail": f"不可写: {str(e)[:80]}"}
+
+    # 磁盘：模型 8.4 GB、每首歌几十 MB，空间是这个工具最现实的死法
+    try:
+        du = shutil.disk_usage(DATA_DIR)
+        free_gb = du.free / 1024**3
+        checks["disk"] = {
+            "ok": free_gb > 5, "warn": 5 <= free_gb < 20,
+            "free_gb": round(free_gb, 1), "used_pct": round(du.used / du.total * 100),
+            "detail": f"剩余 {free_gb:.1f} GB",
+        }
+    except Exception as e:
+        checks["disk"] = {"ok": False, "detail": str(e)[:80]}
+
+    # 模型：**没下 ≠ 坏了**。
+    #
+    # 这里之前把「模型没下」判成 ok=False，于是刚装好的用户打开就看到红色的
+    # 「有项目坏了」—— 而那恰恰是全新安装的正常状态，第一印象直接变成
+    # 「这东西是不是装坏了」。真正的 down 要留给「库读不出、目录不可写」
+    # 这种确实坏了的情况。
+    #
+    # 所以分三种：都在 = ok；缺一部分 = warn（对应的功能不可用，别的照跑）；
+    # 全没有 = 仍然 ok 但 warn，因为**不下模型也能用**：AI 音乐、发行台账、
+    # 运营台都不碰本地模型。
+    base_ok = _check_model_dir("Base")
+    design_ok = _check_model_dir("VoiceDesign")
+    downloading = _model_downloading("Base") or _model_downloading("VoiceDesign")
+    checks["tts_models"] = {
+        "ok": True,
+        "warn": not (base_ok and design_ok),
+        "base": base_ok, "design": design_ok, "downloading": downloading,
+        "detail": ("Base + VoiceDesign 就绪" if base_ok and design_ok
+                   else "Base 就绪，VoiceDesign 未下载（音色设计不可用）" if base_ok
+                   else "模型下载中…" if downloading
+                   else "本地模型未下载 —— 语音合成不可用，AI 音乐和发行台账照常"),
+    }
+
+    # 任务队列积压：worker 是单线程，堵住了前端只会一直转圈
+    with _tasks_lock:
+        queued = sum(1 for t in _tasks.values() if t["status"] == "queued")
+        running = sum(1 for t in _tasks.values() if t["status"] == "running")
+    checks["task_queue"] = {"ok": queued < 20, "warn": queued >= 5,
+                            "queued": queued, "running": running,
+                            "detail": f"排队 {queued} · 执行中 {running}"}
+
+    failed = [k for k, v in checks.items() if not v.get("ok")]
+    warned = [k for k, v in checks.items() if v.get("ok") and v.get("warn")]
+    status = "down" if failed else ("degraded" if warned else "ok")
+    if failed:
+        obs.log("health_degraded", level="error", failed=failed)
+    return {"status": status, "failed": failed, "warned": warned,
+            "checks": checks, "uptime_s": obs.metrics()["uptime_s"]}
+
+
+@app.get("/api/metrics")
+def metrics_endpoint():
+    """进程指标：各端点的量、错误率、P50/P95。性能回归的对照基线。"""
+    m = obs.metrics()
+    with _tasks_lock:
+        by_status: dict[str, int] = {}
+        for t in _tasks.values():
+            by_status[t["status"]] = by_status.get(t["status"], 0) + 1
+    m["tasks"] = by_status
+    m["models_loaded"] = {"base": _base_engine is not None,
+                          "design": _design_engine is not None}
+    return m
+
+
+@app.get("/api/logs")
+def logs_endpoint(limit: int = 200, level: str = "", event: str = "", days: int = 3):
+    """最近的结构化日志，倒序。前端「运行日志」面板的数据源。"""
+    return {"logs": obs.read_logs(limit=min(limit, 1000), level=level,
+                                  event=event, days=min(days, 14))}
+
+
+@app.get("/api/economics")
+def economics(days: int = 30):
+    """生成成本看板 —— **只算花了多少钱，不算赚了多少**。
+
+    2026-10-10 拆分：原来这个端点还兼算收益、千播单价、回本播放数。那半边需要
+    平台报的播放量和提现金额，是发行侧的事实 —— 现在归 suno-publisher 的
+    `/api/economics`（它会从本仓的 `/api/catalog/costs` 取成本）。
+
+    为什么拆开而不是留一个合起来的：收益的输入在另一个仓，跨进程取数会失败。
+    合在一起的话，那边没起时这一屏连**成本**都看不了 —— 而成本是本仓完全
+    自有、随时算得出来的数据。看得到的账不该被看不到的账拖累。
+
+    要「这首歌回本了吗」→ 去发行台，那里成本收益都齐。
+    """
+    summary = obs.usage_summary(days)
+    costs = obs.track_costs()
+
+    from core import pipeline as _pipe
+    tracks_map = {t["id"]: t for t in _pipe.list_tracks()}
+    tracks = []
+    for tid, c in costs.items():
+        t = tracks_map.get(tid) or {}
+        tracks.append({
+            "track_id": tid,
+            "title": t.get("title", tid),
+            "stage": t.get("stage", ""),
+            "cost_cny": round(c["total_cny"], 2),
+            "by_provider": c.get("by_provider", {}),
+        })
+    tracks.sort(key=lambda x: x["cost_cny"], reverse=True)
+
+    return {
+        "days": days,
+        "summary": summary,
+        # 单价表 —— 前端要靠它把 provider key 显示成中文名，并说明钱是怎么算出来的。
+        # 这是本仓自有的配置（configs/pricing.json），与发行无关。
+        "pricing": obs.pricing(),
+        "tracks": tracks,
+        # 计过量的作品数 vs 台账总数 —— 差额就是「历史作品没有成本数据」，
+        # 直接说出来，免得看到 0 元以为是免费做出来的。
+        "covered": len(costs),
+        "total_tracks": len(tracks_map),
+        # 收益与回本在发行台：本仓只有成本，答不出「回本了吗」。
+        "revenue_moved_to": "suno-publisher 的 /api/economics",
+    }
+
+
+# ── 模型下载 ─────────────────────────────────────────────
+#
+# 为什么要在界面里做：新用户装好之后打开的第一屏是「声音克隆」，而模型没下 ——
+# 空音色库、灰按钮、一条「请回终端运行 ./install.sh」。整屏都是死路，
+# 而这时候 Suno、发行台账、运营台其实全都能用，只是他看不到。
+#
+# 进度读取（_model_download_progress）早就写好了，一直缺的只是**触发的入口**。
+# 补上之后，下载这 7 GB 的等待期里人可以去用别的功能，而不是盯着终端。
+
+_download_procs: dict[str, object] = {}
+_MODEL_REPOS = {
+    "Base": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit",
+    "VoiceDesign": "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-8bit",
+}
+
+
+@app.post("/api/models/download")
+def start_model_download(model: str = Form(...)):
+    """
+    起一个后台子进程下模型。幂等：已经在下或已经下完的直接返回现状，
+    不会重复起进程 —— 连点两下按钮就下两份 5.8 GB 是很容易发生的。
+    """
+    if model not in _MODEL_REPOS:
+        raise HTTPException(400, f"未知模型 {model}，只能是 Base 或 VoiceDesign")
+    if _check_model_dir(model):
+        return {"ok": True, "status": "already_done", "detail": f"{model} 已就绪"}
+
+    proc = _download_procs.get(model)
+    if proc is not None and getattr(proc, "poll", lambda: 0)() is None:
+        return {"ok": True, "status": "downloading", "detail": f"{model} 正在下载"}
+
+    target = _model_dir(model)
+    target.mkdir(parents=True, exist_ok=True)
+    import subprocess                                             # noqa: PLC0415
+    # hf 走 core.exe.find_exe 找，不用 shutil.which —— 服务由 launchd / 最小
+    # PATH 起的时候 ~/.local/bin 和 venv/bin 都不在 PATH 里（见 core/exe.py）。
+    # extra 把 venv 自己的 hf 也塞进去，那是 install.sh 一定装过的位置。
+    hf = _find_exe("hf", extra=[str(Path(sys.executable).parent / "hf")])
+    if not hf:
+        raise HTTPException(
+            500, '找不到 hf 命令；运行 pip install huggingface_hub 后重启服务')
+    cmd = [hf, "download", _MODEL_REPOS[model], "--local-dir", str(target)]
+    log_path = obs.LOG_DIR / f"download-{model}.log"
+    obs.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        # 输出重定向到文件而不是管道：管道没人读满了就会把子进程卡死，
+        # 而下载要跑十几分钟，没人会一直读。
+        logf = log_path.open("ab")
+        _download_procs[model] = subprocess.Popen(
+            cmd, stdout=logf, stderr=subprocess.STDOUT, cwd=str(PROJECT_DIR))
+    except Exception as e:
+        obs.log("model_download_failed", level="error", model=model, error=str(e)[:200])
+        raise HTTPException(500, f"起下载进程失败：{type(e).__name__} {e}")
+
+    obs.log("model_download_started", model=model, repo=_MODEL_REPOS[model],
+            target=str(target))
+    return {"ok": True, "status": "downloading",
+            "detail": f"{model} 开始下载（约 2.9 GB），可以先去用别的功能",
+            "log": str(log_path)}
+
+
+@app.get("/api/models/download")
+def model_download_status():
+    """
+    两个模型的下载进度 + 「现在能做什么」。
+
+    第二部分才是新用户真正需要的：只说「模型没下」是在说他不能做什么，
+    而这时候 AI 音乐、发行台账、运营台全都不碰本地模型，照常可用。
+    """
+    out = {}
+    for name in _MODEL_REPOS:
+        prog = _model_download_progress(name)
+        proc = _download_procs.get(name)
+        alive = proc is not None and getattr(proc, "poll", lambda: 0)() is None
+        out[name] = {**prog, "ready": _check_model_dir(name), "running": alive}
+
+    base_ready = out["Base"]["ready"]
+    caps_now = ["生成库（本地音频）", "成本与健康（用量 / 日志）"]
+    caps_after = ["声音克隆", "多角色剧本合成"] + (
+        [] if out["VoiceDesign"]["ready"] else ["音色设计（需 VoiceDesign）"])
+    return {
+        "models": out,
+        "can_do_now": caps_now if not base_ready else caps_now + caps_after,
+        "needs_base": [] if base_ready else caps_after,
+    }
+
+
+@app.get("/api/persona-audio")
+def get_persona_audio(key: str):
+    """获取音色的参考音频（优先 temp 样音，其次原始 ref）"""
+    if not PERSONAS_FILE.exists():
+        raise HTTPException(404, "personas.json 不存在")
+    try:
+        with open(PERSONAS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        raise HTTPException(500, "读取 personas.json 失败")
+
+    if key not in data:
+        raise HTTPException(404, f"音色 {key} 不存在")
+
+    pdata = data[key]
+    if not isinstance(pdata, dict):
+        pdata = {}
+    ref_rel = pdata.get("ref", "")
+    if ref_rel:
+        ref_path = BASE_DIR / ref_rel
+        if ref_path.exists():
+            return FileResponse(str(ref_path), media_type="audio/wav")
+
+    raise HTTPException(404, f"音色 {key} 没有可用的参考音频")
+
+
+@app.get("/api/preset-audio")
+def get_preset_audio(voice_name: str):
+    """根据预设名字返回对应的生成样音"""
+    audio_file = _find_preset_audio_file(voice_name)
+    if not audio_file or not audio_file.exists():
+        raise HTTPException(404, f"未找到预设「{voice_name}」的生成样音")
+    return FileResponse(str(audio_file), media_type="audio/wav")
+
+
+@app.get("/api/personas")
+def list_personas():
+    """列出所有已注册音色 + 设计预设"""
+    # 从 personas.json 加载已注册音色
+    registered = {}
+    if PERSONAS_FILE.exists():
+        try:
+            with open(PERSONAS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = {}
+        for key, val in data.items():
+            if isinstance(val, dict):
+                ref_rel = val.get("ref", "")
+                ref_path = BASE_DIR / ref_rel if ref_rel else None
+                has_audio = ref_path.exists() if ref_path else False
+                registered[key] = {
+                    **val,
+                    "source": "registered",
+                    # has_temp / has_ref 曾经是两条路径（按名字拼的样音、ref 指的
+                    # 原始素材），实际指向同一个文件。合成一个 has_audio。
+                    "has_audio": has_audio,
+                    "has_temp": has_audio,
+                    "has_ref": has_audio,
+                }
+            else:
+                registered[key] = {
+                    "name": val,
+                    "source": "registered",
+                    "has_temp": False,
+                    "has_ref": False,
+                }
+
+    # 设计预设
+    presets = _scan_design_presets()
+
+    return {"personas": registered, "presets": presets, "total": len(registered),
+            "version": VERSION, "capabilities": {"reference_text_registration": True}}
+
+
+class DesignCommitRequest(BaseModel):
+    filename: str                 # 设计任务产出的 [设计]xxx.wav
+    voice_name: str
+    instruction: str = ""
+    ref_text: str = ""  # Required for historical samples without a saved transcript.
+
+
+@app.post("/api/design/commit")
+def design_commit(req: DesignCommitRequest):
+    """把**已经生成好的**设计音色存进音色库。
+
+    ## 为什么需要这个端点
+
+    设计任务原本只有一条入库路径：提交时把 `commit` 开关打开。
+    可那个开关上写的是「满意后存入」—— 而它必须在**生成之前**拨，
+    人根本没法先听再决定。于是要么盲开、要么听完发现不错却存不了，
+    只能改改参数重生成一遍碰运气。
+
+    实测后果：15 个设计产物，音色库里只有 2 个。
+
+    这个端点让「满意后存入」名副其实：生成完、听过、觉得行，再点一下。
+    """
+    with _persona_registration_lock:
+        try:
+            saved = vlib.save_design(req.filename, req.voice_name, req.instruction, req.ref_text,
+                                     processor=_get_processor(), data_dir=BASE_DIR, out_dir=OUT_DIR)
+        except vlib.VoiceLibraryError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+    voice_key, name = saved["persona_key"], saved["name"]
+    obs.log("design_committed", persona_key=voice_key, name=name)
+    return {"ok": True, "persona_key": voice_key, "name": name}
+
+
+@app.post("/api/personas/add")
+def add_persona(
+    key: str = Form(...),
+    ref_text: str = Form(...),
+    name: str = Form(None),
+    instruction: str = Form(""),
+    audio: UploadFile = File(...),
+):
+    """Register a full, local reference utterance together with its transcript."""
+    from core.utils import upsert_persona_mapping, sanitize_path_component
+    from tempfile import TemporaryDirectory
+
+    display_name = (name or key).strip()
+    safe_key = sanitize_path_component(key, fallback="unknown")
+    if not display_name or not 1 <= len(ref_text.strip()) <= 1000:
+        raise HTTPException(400, "请填写音色名称与对应录音原文（1–1000 字）")
+    # New registrations never overwrite an existing voice or its sample.
+    # This lock also serializes the read / register pair in this server.
+    with _persona_registration_lock:
+        if PERSONAS_FILE.exists() and safe_key in json.loads(PERSONAS_FILE.read_text(encoding="utf-8")):
+            raise HTTPException(409, "音色标识已存在，请使用新标识")
+        content = audio.file.read(20 * 1024 * 1024 + 1)
+        if not content or len(content) > 20 * 1024 * 1024:
+            raise HTTPException(413, "参考音频须为 1 字节至 20 MB")
+        ext = Path(audio.filename or "audio.wav").suffix.lower()
+        if ext not in (".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".webm", ".mp4"):
+            raise HTTPException(400, "不支持的音频格式")
+        with TemporaryDirectory(prefix="voxflow-reference-") as tmp:
+            source = Path(tmp) / ("reference" + ext)
+            source.write_bytes(content)
+            try:
+                sample = _get_processor().prepare_clone_reference(str(source), ref_text)
+            except Exception as exc:
+                raise HTTPException(400, "参考音频无法注册：" + str(exc)[:200]) from exc
+        ref_rel = os.path.relpath(sample, BASE_DIR).replace("\\", "/")
+        try:
+            upsert_persona_mapping(
+                str(BASE_DIR), persona_key=safe_key, persona_name=display_name,
+                ref_rel=ref_rel, ref_text=ref_text, instruction=instruction or "",
+                create_only=True,
+            )
+        except FileExistsError as exc:
+            Path(sample).unlink(missing_ok=True)
+            raise HTTPException(409, "音色标识已存在，请使用新标识") from exc
+        except Exception:
+            Path(sample).unlink(missing_ok=True)
+            raise
+    return {"ok": True, "key": safe_key, "name": display_name, "ref": ref_rel, "ref_text": ref_text.strip()}
+
+
+@app.patch("/api/personas/{key}")
+def update_persona(key: str, name: str = Form(None), desc: str = Form(None), favorite: Optional[bool] = Form(None)):
+    """
+    改音色的名字和描述。就是改两个字段，不碰任何文件。
+
+    这里曾经是一百行：改名要连带重命名 assets/temp 下的样音、
+    voice_designs 下的配方，还要挡重名、失败回滚。原因是当时读音频靠
+    `当前参考_{名字}.wav` 拼路径 —— 名字成了路径的一部分，改名自然要动文件。
+    （voice_designs 那份配方 2026-11-19 已移除，配方真源是 personas.json。）
+
+    根子上的修法不是把重命名写得更严密，是**不让名字参与路径**：
+    参考音频的路径本来就完整存在 ref 字段里（注册音色时写进去的），
+    改成只读 ref 之后，名字回归成纯粹的名字，改名就是改个字段。
+    """
+    with _persona_registration_lock:
+        try:
+            v = vlib.update_voice(key, name=name if name and name.strip() else None, desc=desc,
+                                  favorite=favorite, personas_file=PERSONAS_FILE)
+        except vlib.VoiceLibraryError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+    return {"ok": True, "key": key, "name": v["name"], "desc": v["desc"], "favorite": v["favorite"]}
+
+
+@app.delete("/api/personas/{key}")
+def delete_persona(key: str, confirm: bool = False):
+    """删除音色注册（不删除音频文件）。
+
+    已收藏的音色只有调用方确认过影响（confirm=true）才删 —— 界面弹窗
+    已告知「同时从收藏音色库移除、参考音频保留」。
+    """
+    with _persona_registration_lock:
+        try:
+            removed = vlib.delete_voice(key, personas_file=PERSONAS_FILE, confirm=confirm)
+        except vlib.VoiceLibraryError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+    return {"ok": True, "removed": removed}
+
+
+@app.post("/api/clone")
+def clone(req: CloneRequest):
+    """提交克隆合成任务（异步）"""
+    if not req.text.strip():
+        raise HTTPException(400, "文本不能为空")
+    if len(req.text) > 400:
+        raise HTTPException(400, f"文本过长（{len(req.text)} > 400 字）")
+
+    label = req.text[:20].replace("\n", " ").strip()
+    if len(req.text) > 20:
+        label += "..."
+
+    task_id = _submit_task("clone", label, req.model_dump())
+    return {"task_id": task_id, "status": "queued"}
+
+
+@app.post("/api/design")
+def design(req: DesignRequest):
+    """提交音色设计任务（异步）"""
+    if not (req.tone or req.emotion):
+        raise HTTPException(400, "必须提供 tone 或 emotion（至少一个）")
+    if req.text and len(req.text) > 45:
+        raise HTTPException(400, f"设计文本过长（{len(req.text)} > 45 字）")
+
+    label = f"{req.voice_name} — {req.tone or req.emotion}"
+    with _preset_submit_lock:
+        if req.preset_name:
+            presets = {p["voice_name"]: p for p in _scan_design_presets()}
+            if req.preset_name not in presets:
+                raise HTTPException(400, "设计模板不存在")
+            if req.voice_name != req.preset_name:
+                raise HTTPException(400, "模板名称不能更改，请使用自定义设计")
+            if presets[req.preset_name]["has_generated"]:
+                raise HTTPException(409, "该模板已经生成，请在生成库中查看")
+            with _tasks_lock:
+                running = any(t["type"] == "design" and t["status"] in ("queued", "running")
+                              and t["params"].get("preset_name") == req.preset_name
+                              for t in _tasks.values())
+            if running:
+                raise HTTPException(409, "该模板正在生成，请等待任务完成")
+        task_id = _submit_task("design", label, req.model_dump())
+    return {"task_id": task_id, "status": "queued"}
+
+
+@app.get("/api/tasks")
+def list_tasks():
+    """列出所有任务（按创建时间倒序）"""
+    with _tasks_lock:
+        tasks = sorted(
+            _tasks.values(),
+            key=lambda t: t["created_at"],
+            reverse=True,
+        )
+    # 清理超过 50 条的旧任务
+    if len(tasks) > 50:
+        old_ids = [t["id"] for t in tasks[50:]]
+        with _tasks_lock:
+            for tid in old_ids:
+                _tasks.pop(tid, None)
+        tasks = tasks[:50]
+    return {"tasks": [
+        {
+            "id": t["id"],
+            "type": t["type"],
+            "label": t["label"],
+            "status": t["status"],
+            "progress": t["progress"],
+            "stage": t["stage"],
+            "result": t["result"],
+            "error": t["error"],
+            "created_at": t["created_at"],
+            "completed_at": t["completed_at"],
+        }
+        for t in tasks
+    ]}
+
+
+@app.delete("/api/tasks/{task_id}")
+def cancel_task(task_id: str):
+    """取消任务（仅 queued 状态可取消）"""
+    with _tasks_lock:
+        task = _tasks.get(task_id)
+        if task is None:
+            raise HTTPException(404, "任务不存在")
+        if task["status"] not in ("queued",):
+            raise HTTPException(400, f"任务正在执行或已完成，无法取消")
+        task["status"] = "cancelled"
+        task["completed_at"] = datetime.now().strftime("%H:%M:%S")
+    return {"ok": True}
+
+
+@app.get("/api/scripts")
+def list_scripts():
+    """列出所有保存的文案"""
+    if not SCRIPTS_FILE.exists():
+        return {"scripts": []}
+    try:
+        with open(SCRIPTS_FILE, "r", encoding="utf-8") as f:
+            return {"scripts": json.load(f)}
+    except Exception:
+        return {"scripts": []}
+
+
+@app.post("/api/scripts")
+def save_script(req: ScriptSaveRequest):
+    """保存文案到文案库"""
+    if not req.content.strip():
+        raise HTTPException(400, "文案内容不能为空")
+
+    # 读取现有
+    if SCRIPTS_FILE.exists():
+        try:
+            with open(SCRIPTS_FILE, "r", encoding="utf-8") as f:
+                scripts = json.load(f)
+        except Exception:
+            scripts = []
+    else:
+        scripts = []
+
+    # 去重：如果标题相同则更新内容
+    title = req.title.strip() or req.content[:20].strip() + "..."
+    found = False
+    for s in scripts:
+        if s.get("title") == title:
+            s["content"] = req.content.strip()
+            s["updated"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+            found = True
+            break
+    if not found:
+        scripts.insert(0, {
+            "id": uuid.uuid4().hex[:8],
+            "title": title,
+            "content": req.content.strip(),
+            "created": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        })
+
+    with open(SCRIPTS_FILE, "w", encoding="utf-8") as f:
+        json.dump(scripts, f, ensure_ascii=False, indent=2)
+
+    return {"ok": True, "scripts": scripts}
+
+
+@app.delete("/api/scripts/{script_id}")
+def delete_script(script_id: str):
+    """删除文案"""
+    if not SCRIPTS_FILE.exists():
+        raise HTTPException(404, "文案库不存在")
+    try:
+        with open(SCRIPTS_FILE, "r", encoding="utf-8") as f:
+            scripts = json.load(f)
+    except Exception:
+        scripts = []
+
+    before = len(scripts)
+    scripts = [s for s in scripts if s.get("id") != script_id]
+    if len(scripts) == before:
+        raise HTTPException(404, "文案不存在")
+
+    with open(SCRIPTS_FILE, "w", encoding="utf-8") as f:
+        json.dump(scripts, f, ensure_ascii=False, indent=2)
+
+    return {"ok": True, "scripts": scripts}
+
+
+AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".flac", ".ogg"}
+MEDIA_TYPES = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+}
+
+
+@app.get("/api/audio-list")
+def audio_list():
+    """列出已生成的音频文件（TTS wav + Suno 音乐 mp3/m4a 统一管理）"""
+    files = []
+    personas = vlib.load_personas(PERSONAS_FILE)
+    if OUT_DIR.exists():
+        for f in sorted(OUT_DIR.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+            if f.suffix.lower() in AUDIO_EXTS:
+                stat = f.stat()
+                files.append({
+                    "filename": f.name,
+                    "url": f"/api/audio/{f.name}",
+                    "size": stat.st_size,
+                    "size_mb": round(stat.st_size / 1024 / 1024, 2),
+                    "created": datetime.fromtimestamp(stat.st_mtime).strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
+                    "kind": "tts",
+                    "voice": vlib.voice_for_audio(f.name, personas),
+                })
+    return {"files": files}
+
+
+@app.get("/api/audio/{filename}")
+def get_audio(filename: str):
+    """获取音频文件"""
+    # 防止路径穿越
+    safe = os.path.basename(filename)
+    path = OUT_DIR / safe
+    if not path.exists():
+        raise HTTPException(404, f"音频文件不存在: {safe}")
+    media_type = MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(str(path), media_type=media_type, filename=safe)
+
+
+@app.delete("/api/audio/{filename}")
+def delete_audio(filename: str, confirm: bool = False):
+    """删除生成库音频文件；关联音色已收藏时需确认影响后才删。"""
+    with _persona_registration_lock:
+        try:
+            removed = vlib.delete_generated(filename, out_dir=OUT_DIR,
+                                            personas_file=PERSONAS_FILE, confirm=confirm)
+        except vlib.VoiceLibraryError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+    return {"ok": True, "removed": removed}
+
+
+# ── LLM (FreeLLMAPI) ────────────────────────────────────────
+
+class LLMGenerateRequest(BaseModel):
+    prompt: str
+    word_count: Optional[int] = None
+
+class LLMPolishRequest(BaseModel):
+    text: str
+    style: str = ""
+
+
+class LLMLyricsRequest(BaseModel):
+    prompt: str
+    style: str = ""
+
+
+@app.get("/api/llm/status")
+def llm_status():
+    """检测 LLM 后端是否可用"""
+    from core.llm_client import check_status
+    return check_status()
+
+
+# ── 作品流水线（可观测：每首歌走到哪一步）──────────────────
+
+@app.get("/api/pipeline")
+def pipeline_list():
+    """
+    作品看板数据。
+
+    这是「可观测流程」的数据源 —— 打开首页就能看到每首歌卡在哪一步，
+    而不是自己去几个目录里翻文件猜。状态机与理由见 core/pipeline.py。
+    """
+    from core import pipeline
+    return {
+        "stages": pipeline.STAGES,
+        "stage_labels": pipeline.STAGE_LABELS,
+        # 不再有 platforms —— 发行拆分后本仓不认识平台（2026-10-10）。
+        # 前端要平台列表的屏已经随发行一起搬去 suno-publisher。
+        "summary": pipeline.summary(),
+        "tracks": pipeline.list_tracks(),
+    }
+
+
+@app.get("/api/artist")
+def get_artist():
+    """获取艺人档案与平台绑定信息"""
+    from core.paths import ARTIST_FILE
+    import json
+    if not ARTIST_FILE.exists():
+        return {
+            "real_name": "",
+            "stage_name": "",
+            "roles": {},
+            "platform_profiles": [],
+            "defaults": {}
+        }
+    try:
+        return json.loads(ARTIST_FILE.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise HTTPException(500, f"读取艺人档案失败: {str(e)}")
+
+
+class ArtistUpdateRequest(BaseModel):
+    real_name: str | None = None
+    stage_name: str | None = None
+    roles: dict | None = None
+    platform_profiles: list | None = None
+    defaults: dict | None = None
+
+
+@app.post("/api/artist")
+def update_artist(req: ArtistUpdateRequest):
+    """更新艺人档案"""
+    from core.paths import CONFIG_DIR, ARTIST_FILE
+    import json
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    
+    current_data = {}
+    if ARTIST_FILE.exists():
+        try:
+            current_data = json.loads(ARTIST_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    # 局部更新
+    if req.real_name is not None:
+        current_data["real_name"] = req.real_name
+    if req.stage_name is not None:
+        current_data["stage_name"] = req.stage_name
+    if req.roles is not None:
+        current_data["roles"] = req.roles
+    if req.platform_profiles is not None:
+        current_data["platform_profiles"] = req.platform_profiles
+    if req.defaults is not None:
+        current_data["defaults"] = req.defaults
+
+    try:
+        ARTIST_FILE.write_text(json.dumps(current_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"ok": True, "artist": current_data}
+    except Exception as e:
+        raise HTTPException(500, f"保存艺人档案失败: {str(e)}")
+
+
+class PipelineStageRequest(BaseModel):
+    track_id: str
+    stage: str
+
+
+@app.get("/api/notify/owner")
+def notify_owner():
+    """「我是谁」—— 用于看板的「只看我负责的」。
+
+    读通知配置里的 assignees.owner：那份配置本来就是分配责任人用的真源，
+    不另存一份「当前用户」，省得两处不同步。没配就返回空，前端的筛选
+    自然筛不出东西 —— 比编一个默认用户强。
+    """
+    from core import notify  # noqa: PLC0415
+
+    owner = ((notify.account() or {}).get("assignees") or {}).get("owner") or {}
+    return {"name": owner.get("name", ""), "open_id": owner.get("open_id", "")}
+
+
+class ImportUrlRequest(BaseModel):
+    url: str                      # R2 直链或任意可直接下载的音频地址
+    title: str = ""
+    album: str = ""
+    platform: str = "qishui"
+    publisher: str = ""
+    instrumental: bool = True     # BGM 居多，默认纯音乐
+    with_cover: bool = False      # ⚠️ 出封面要花钱，默认关
+
+
+class LyricsBackfillRequest(BaseModel):
+    """发行侧查到平台歌词后回填用。**只会写进 lyrics 为空的作品** ——
+    见 /api/catalog/{track_id}/lyrics 的两条硬约束。"""
+    lyrics: str
+
+
+
+
+
+
+
+
+@app.post("/api/pipeline/import-url")
+def pipeline_import_url(req: ImportUrlRequest):
+    """贴一个音频链接进来 → 下载 → 入库 → 备料。一步到位。
+
+    ## 这个端点是给「只负责发布的人」用的
+
+    他们手里只有台账里那条「⬇ 下载音频」的链接。此前要先手动下载、
+    改名、丢进目录、再跑脚本 —— 四步，每步都能错（下到 Downloads 忘了移、
+    名字对不上台账、目录路径记错）。而这四步机器全能做。
+
+    封面**默认不出**：出图花钱（museav 1 积分/张 ≈ ¥0.83）。
+    贴十个链接就是十块，得由人显式点头，不能因为「顺手」就替他花掉。
+    """
+    from core import cover, db, notify, pipeline, r2  # noqa: PLC0415
+    from core.utils import sanitize_path_component  # noqa: PLC0415
+
+    url = (req.url or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(400, "请贴一个 http(s) 开头的音频直链")
+
+    # 文件名从 URL 尾巴取，取不到就用标题。**不猜扩展名** ——
+    # 猜错会让平台在上传时才报「格式不支持」，那时候人已经填完一整张表了。
+    from urllib.parse import unquote, urlparse  # noqa: PLC0415
+    tail = unquote(os.path.basename(urlparse(url).path))
+    ext = os.path.splitext(tail)[1].lower()
+    if ext not in AUDIO_EXTS:
+        raise HTTPException(400, f"链接看不出音频格式（{ext or '无扩展名'}），"
+                                 f"支持 {', '.join(sorted(AUDIO_EXTS))}")
+
+    name = (req.title or os.path.splitext(tail)[0] or "未命名").strip()
+    safe = sanitize_path_component(name, fallback="未命名")
+    music_dir = OUT_DIR / MUSIC_SUBDIR
+    music_dir.mkdir(parents=True, exist_ok=True)
+    dest = music_dir / f"{safe}{ext}"
+
+    if not dest.exists():
+        try:
+            from core import net  # noqa: PLC0415
+            with net.opener().open(url, timeout=120) as resp:
+                dest.write_bytes(resp.read())
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, f"下载失败：{str(e)[:160]}") from e
+    if dest.stat().st_size < 10_000:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(502, "下载到的文件太小，多半不是音频（链接可能已失效）")
+
+    db.init()
+    rel = os.path.relpath(str(dest), str(DATA_DIR)).replace("\\", "/")
+
+    # ⚠️ **先查有没有同一首，别无脑新建。**
+    #
+    # 同一首歌完全可能已经在库里了：Suno 同步补录过、或者上次导入过。
+    # 无脑 uuid4 新建的后果是同名两条 —— 一条有封面一条没有、
+    # 一条在备料一条在发行，人看着一模一样的两行不知道该点哪个。
+    #
+    # 认两样，任一命中就复用：音频路径、曲名。
+    # 音频路径最硬（同一个文件不可能是两首歌），放第一位。
+    # 原来还认「发行名」—— 那列随发行拆分移走了（发行名在 suno-publisher）。
+    track_id = ""
+    for row in pipeline.list_tracks():
+        if row.get("audio_file") == rel or \
+           (row.get("title") or "").strip() == name:
+            track_id = row["id"]
+            break
+    reused = bool(track_id)
+    track_id = track_id or uuid.uuid4().hex[:12]
+    fields = {"stage": "selected", "audio_file": rel,
+              "note": f"链接导入 {url[:120]}"}
+    if req.album:
+        fields["album_desc"] = req.album
+    # 曲名一律写生成名（title）。
+    # 这里原来还会写 release_title（发行名）—— 那是发行侧锁定的身份，2026-10-10
+    # 随发行拆分移走了，本仓不再持有这一列。导入时传进来的名字就是这首歌的曲名。
+    fields["title"] = name
+    pipeline.upsert(track_id, **fields)
+
+    # 「发行备料」（pipeline.prepare）也一并去掉：那是「准备发到某平台」的动作，
+    # 归 suno-publisher。导入只负责把音频收进曲库，不管发到哪。
+    cover_result = None
+    if req.with_cover:
+        try:
+            c = cover.generate(cover.build_prompt(name), track_id=track_id, ratio="1:1")
+            pipeline.upsert(track_id, cover_file=c.get("path", ""))
+            cover_result = {"ok": True, "credits": c.get("credits"), "url": c.get("url")}
+        except Exception as e:  # noqa: BLE001 —— 出图失败不该让整次导入白做
+            cover_result = {"ok": False, "错误": str(e)[:200]}
+
+    obs.log("track_imported_url", track_id=track_id, title=name[:40],
+            size_kb=dest.stat().st_size // 1024, cover=bool(cover_result and cover_result.get("ok")))
+    return {"ok": True, "track_id": track_id, "title": name,
+            "复用已有曲目": reused,
+            "文件": dest.name, "大小KB": dest.stat().st_size // 1024,
+            # 「备料」（发行前的物料检查）已随发行拆分移走 —— 导入只管收进曲库。
+            "封面": cover_result}
+
+
+@app.post("/api/pipeline/stage")
+def pipeline_set_stage(req: PipelineStageRequest):
+    """
+    推进作品状态。**每一步都要人点** —— 尤其 selected → publishing
+    那一下是「我确认要发这首」，不能因为文件齐了就自动跳。
+    """
+    from core import pipeline
+    try:
+        return {"ok": True, "track": pipeline.set_stage(req.track_id, req.stage)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class PipelineTrackRequest(BaseModel):
+    track_id: str
+    title: str | None = None
+    voice: str | None = None
+    clip_id: str | None = None
+    note: str | None = None
+
+
+@app.post("/api/pipeline/track")
+def pipeline_upsert(req: PipelineTrackRequest):
+    """登记或更新一首作品。"""
+    from core import pipeline
+    return {"ok": True, "track": pipeline.upsert(
+        req.track_id, title=req.title, voice=req.voice,
+        clip_id=req.clip_id, note=req.note,
+    )}
+
+
+
+
+
+
+
+
+
+
+@app.get("/api/capabilities")
+async def capabilities():
+    """
+    一次拿全「现在能干什么、还剩多少资源」。
+
+    为什么要聚合成一个端点：这些状态本来散在三处，前端要并发调三个、各自处理
+    超时和失败，还要自己拼出「能不能开工」这个判断。更要命的是**中台的身份和
+    额度前端压根没调** —— 用户不知道自己是谁、还剩多少额度。
+
+    **四项并行探测**：串行做要 4.6 秒（Suno CLI 冷启动 + 中台往返 + LLM 探活），
+    而它们互不依赖。并行后总耗时取决于最慢的一项，不是四项之和。
+    每项独立容错 —— 某个上游挂了只是那一项 unavailable。
+    """
+    import os, json as _json, subprocess, asyncio
+    from urllib import request as _req
+
+    def _probe_tts():
+        # downloaded 是文件在磁盘、loaded 是已读进内存。对用户来说都是「能用」
+        # （首次合成时才加载，约 10 秒），所以对外只给一个 ready，
+        # 不把「未装载」这种实现细节顶到界面上。
+        try:
+            ok = _check_model_dir("Base") and _check_model_dir("VoiceDesign")
+            # 顶栏要显示「用的什么模型」，不能只说「本地模型」——
+            # 四个绿灯长得一样，人根本分不出哪个是哪个。
+            return {
+                "ready": ok,
+                "model": "Qwen3-TTS 1.7B" if ok else "",
+                "detail": "Qwen3-TTS 1.7B（Base + VoiceDesign，本地推理）" if ok
+                          else "模型未下载，跑 ./install.sh",
+            }
+        except Exception as e:
+            return {"ready": False, "detail": str(e)[:60]}
+
+    def _probe_museav():
+        from core import cover as _cover                       # noqa: PLC0415
+        if not _cover.available():
+            return {"ready": False, "identity": "",
+                    "detail": "museav 未登录 —— 跑 `museav login`，出图和文案一起通"}
+        try:
+            bal = _cover.balance()
+            credits = bal.get("credits", 0)
+            unmetered = bal.get("unmetered", False)
+            who = bal.get("identity") or "museav"
+            return {"ready": True, "identity": who, "model": who,
+                    "credits": credits, "unmetered": unmetered,
+                    "credits_total": None,
+                    "detail": (f"museav CLI · {who} · 自家租户，不限额"
+                               if unmetered else
+                               f"museav CLI · {who} · 剩 {credits} 积分"
+                               f"（够出 {credits // _cover.CREDITS_PER_COVER} 张封面）"
+                               if credits else
+                               f"museav CLI · {who} · 余额闸门拦住，出图会被拒")}
+        except Exception as e:
+            kind = type(e).__name__
+            msg = str(e)[:80]
+            return {"ready": False, "identity": "",
+                    "detail": f"museav CLI 失败：{kind} {msg}"}
+
+    def _probe_llm():
+        try:
+            from core.llm_client import check_status
+            st = check_status()      # 内部有 60 秒缓存，不会每次都真打一次
+            return {"ready": bool(st.get("available")), "model": st.get("model", ""),
+                    "detail": st.get("error") or st.get("model", "")}
+        except Exception as e:
+            return {"ready": False, "model": "", "detail": str(e)[:60]}
+
+    # 2026-11-13：音乐生成移出本仓（到 suno-publisher），能力探测里不再有 suno。
+    # 本仓只探声音侧的能力：TTS、本地模型、封面出图、LLM。
+    names = ["tts", "museav", "llm"]
+    probes = [_probe_tts, _probe_museav, _probe_llm]
+    results = await asyncio.gather(*[asyncio.to_thread(f) for f in probes],
+                                   return_exceptions=True)
+    # key 用 museav 而不是泛称 studio —— 这是「museav 中台」这个具体的服务，
+    # 换个中台就是换个 key，不该用一个模糊的通用名把它盖住。
+    caps = {}
+    for name, res in zip(names, results):
+        caps[name] = res if isinstance(res, dict) else {"ready": False, "detail": "探测失败"}
+    return caps
+
+
+@app.post("/api/llm/generate")
+def llm_generate(req: LLMGenerateRequest):
+    """AI 文案生成"""
+    from core.llm_client import generate_script
+    try:
+        result = generate_script(req.prompt, req.word_count)
+        return {"ok": True, "text": result}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.post("/api/llm/polish")
+def llm_polish(req: LLMPolishRequest):
+    """AI 文案润色"""
+    from core.llm_client import polish_script
+    try:
+        result = polish_script(req.text, req.style)
+        return {"ok": True, "text": result}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.post("/api/llm/tags")
+def llm_tags(req: dict):
+    """从一句话主题生成 Suno 风格标签。小白最不会写的一环。"""
+    theme = (req or {}).get("theme", "").strip()
+    if not theme:
+        raise HTTPException(400, "请先写一句主题，比如「上班摸鱼的搞笑歌，年轻女生唱」")
+    from core.llm_client import generate_tags                  # noqa: PLC0415
+    try:
+        return {"ok": True, "text": generate_tags(theme)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:160]}
+
+
+@app.post("/api/llm/lyrics")
+def llm_lyrics(req: LLMLyricsRequest):
+    """生成可直接提交给 Suno 的结构化歌词。"""
+    if not req.prompt.strip():
+        raise HTTPException(400, "请填写歌词主题，或先填写歌曲标题和风格标签")
+    from core.llm_client import generate_lyrics
+    try:
+        return {"ok": True, "text": generate_lyrics(req.prompt, req.style)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+# ── 声音工具的公共路径 ───────────────────────────────────
+#
+# 2026-11-13：Suno AI 音乐生成整块移出本仓（到 suno-publisher，那边是
+# 「音乐生成 → 自动化发布」一条龙）。本仓收敛成纯声音项目：TTS、音色设计、
+# 语音克隆、剧本演播、封面出图。
+#
+# persona（Suno 网页端创建的角色）曾放 ~/.voxsuno/personas.json —— 那也是
+# 音乐侧的东西，已随生成一起搬走。
+
+MUSIC_SUBDIR = "music"  # Suno 音乐单独放 out/music，跟 TTS wav 分开
+
+
+# ── 账户连接（界面版）────────────────────────────────────
+#
+# 此前连接 MUSE AV 只有命令行一条路（`voice museav login`），而界面上到处
+# 提示「终端跑 museav login」—— 对不开终端的人这就是死路，而 AI 文案和
+# 封面出图都要它。设备码流程本来就适合界面：显示一个码、开浏览器批准、
+# 这边轮询。所以拆成 start / poll 两个端点，界面自己走完。
+
+
+@app.post("/api/museav/login/start")
+def museav_login_start():
+    """开始连接 MUSE AV，返回验证码和验证网址。不阻塞。"""
+    from core import museav_auth                               # noqa: PLC0415
+    try:
+        return {"ok": True, **museav_auth.login_start()}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"发起授权失败：{str(e)[:120]}") from e
+
+
+@app.post("/api/museav/login/poll")
+def museav_login_poll(req: dict):
+    """查授权批准了没。界面每隔几秒打一次。"""
+    from core import museav_auth                               # noqa: PLC0415
+    code = (req or {}).get("device_code") or ""
+    if not code:
+        raise HTTPException(400, "缺少 device_code")
+    try:
+        return {"ok": True, **museav_auth.login_poll(code)}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"查询授权失败：{str(e)[:120]}") from e
+
+
+# ── 原创存证 ──────────────────────────────────────────
+#
+# AI 音乐要受著作权保护，法律上看有没有「独创性智力投入」。voxflow 本来就攒着
+# 这份证据（prompt、版本选择、时间线），这几个端点把它导成可验证、可出示的形式。
+
+
+class AttestBatchRequest(BaseModel):
+    track_ids: list[str]
+    note: str = "voxflow"
+
+
+@app.get("/api/attest/{track_id}")
+def attest_one(track_id: str):
+    """单首作品的完整创作留痕。纯本地计算，不花钱。"""
+    from core import attest
+    try:
+        return {"ok": True, "doc": attest.provenance(track_id)}
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/attest/batch")
+def attest_batch(req: AttestBatchRequest):
+    """把一批作品打成存证包：算 Merkle root、给每首出存在性证明、落盘。"""
+    from core import attest
+    if not req.track_ids:
+        raise HTTPException(400, "track_ids 不能为空")
+    try:
+        batch = attest.build_batch(req.track_ids)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    path = attest.save_batch(batch)
+    return {"ok": True, "merkle_root": batch["merkle_root"], "count": batch["count"],
+            "saved_to": str(path), "anchor": attest.anchor_payload(batch["merkle_root"], req.note),
+            "items": [{k: v for k, v in it.items() if k != "proof"} for it in batch["items"]]}
+
+
+@app.get("/api/attest/batches/list")
+def attest_batches():
+    """历史存证包 —— 落在 ~/.voxflow/attest/ 下。"""
+    import json as _j                                            # noqa: PLC0415
+    d = DATA_DIR / "attest"
+    if not d.is_dir():
+        return {"batches": []}
+    out = []
+    for f in sorted(d.glob("attest-*.json"), reverse=True)[:50]:
+        try:
+            b = _j.loads(f.read_text())
+            out.append({"file": f.name, "built_at": b.get("built_at"),
+                        "count": b.get("count"), "merkle_root": b.get("merkle_root"),
+                        "titles": [i.get("title") for i in (b.get("items") or [])][:6]})
+        except Exception:                                        # noqa: BLE001, S112
+            continue
+    return {"batches": out}
+
+
+@app.post("/api/dialogue")
+def dialogue(req: dict):
+    """提交多角色对话合成任务（异步）"""
+    if "lines" not in req or not isinstance(req["lines"], list):
+        raise HTTPException(400, "剧本格式错误，缺少台词 lines 列表")
+
+    title = req.get("title", "未命名剧目")
+    label = f"🎭 剧本: {title} ({len(req['lines'])} 句)"
+
+    task_id = _submit_task("dialogue", label, req)
+    return {"task_id": task_id, "status": "queued"}
+
+
+@app.get("/api/audio/{subdir}/{filename}")
+def get_audio_subdir(subdir: str, filename: str):
+    """获取子目录音频（out/music/...）"""
+    safe_sub = os.path.basename(subdir)
+    safe_name = os.path.basename(filename)
+    path = OUT_DIR / safe_sub / safe_name
+    if not path.exists():
+        raise HTTPException(404, f"音频文件不存在: {safe_name}")
+    media_type = MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(str(path), media_type=media_type, filename=safe_name)
+
+
+@app.get("/api/cover/{track_id}")
+def get_cover(track_id: str):
+    """
+    作品封面。
+
+    封面落在 publish/ 下（平台规定的目录结构，跟可随时清理的 out/ 分开），
+    那一层没有静态挂载 —— 也不该挂：publish/ 里还有音频和 Excel，
+    整个目录暴露出去没必要。按 track_id 单点取图即可。
+    """
+    from core import pipeline
+    t = next((x for x in pipeline.list_tracks() if x["id"] == track_id), None)
+    if not t or not t.get("cover_file"):
+        raise HTTPException(404, "这首作品还没有封面")
+    path = BASE_DIR / t["cover_file"]
+    if not path.exists():
+        raise HTTPException(404, f"封面文件不在了：{t['cover_file']}")
+    return FileResponse(str(path), media_type=MEDIA_TYPES.get(path.suffix.lower(), "image/jpeg"),
+                        headers={"Cache-Control": "no-store"})
+
+
+# ── 启动入口 ──────────────────────────────────────────────
+if __name__ == "__main__":
+    import uvicorn
+    print("=" * 50)
+    print("  VoxFlow 声流 Web UI")
+    print("  http://localhost:8866")
+    print("=" * 50)
+    uvicorn.run(app, host="0.0.0.0", port=8866)
+
+
+# ── 曲库资产 API（生成侧，给发行工具用）─────────────────────
+#
+# 只管「生成了什么」，**不管「发到哪了」** —— 不出现 platform / release_title /
+# already_released 这类发行概念。发行怎么判断待发、怎么排除已上架的，由
+# suno-publisher 自己拿它的台账算（那边才是发行状态的唯一真源）。
+#
+# 消费方在音乐平台的发布页里跑，要两样东西：元数据（填表）和文件（上传）。
+# 两者都只在 127.0.0.1 上流转，不出本机 —— 延续 VoxFlow「音频不出本机」的口径。
+# 消费方仓库：https://gitlab.com/xianling-music/xianling-music
+#
+# 响应里的 clip_id / audio_sha256 是**关联键**，别当噪音删：发行台账在
+# suno-publisher 的独立 sqlite 里，跨库没有外键，只能靠这两个字段认领作品。
+# 也**绝不能用标题当键** —— Suno 一次出两首同名歌，按标题匹配必然串行。
+
+# 发行表单上那几项「其实不用人想」的字段 —— 答案完全由这首歌怎么来的决定，
+# 属于生成侧的事实（Suno 生成的就是原创、没歌词就是纯音乐、生成通道就是 AI 工具）。
+# 「是否已发行」不在其中：那要看别的平台有没有上线记录，是发行侧的事。
+def _catalog_derive(t: dict[str, Any]) -> dict[str, Any]:
+    note = (t.get("note") or "") + " " + (t.get("tags") or "")
+    if "Remix" in note or "remix" in note:
+        mtype = "Remix"
+    elif "翻唱" in note or "cover" in note.lower():
+        mtype = "翻唱"
+    else:
+        mtype = "原创"
+    return {
+        "music_type": mtype,
+        "instrumental": not (t.get("lyrics") or "").strip(),
+        "ai_tool": "Suno" if t.get("clip_id") else "",
+    }
+
+
+@app.get("/api/catalog/tracks")
+def catalog_tracks() -> list[dict[str, Any]]:
+    """有音频的作品 + 生成元数据。纯生成侧，不认识任何平台。
+
+    调用方（suno-publisher）拿这份列表减去自己台账里已上架的，得到「待发行」。
+    这么分工之后，voxflow 不需要知道平台的存在，发行状态只有一个真源。
+    """
+    from core import pipeline as _pipe
+    from core.attest import _sha256_file
+
+    out = []
+    for t in _pipe.list_tracks():
+        if not (t.get("audio_file") or "").strip():
+            continue
+        rel = t["audio_file"]
+        audio = Path(rel) if Path(rel).is_absolute() else BASE_DIR / rel
+        if not audio.is_file():
+            # 台账里有、磁盘上没有：跳过而不是给空哈希 —— 给了会让调用方
+            # 把它当成一首可发的歌，填表填到上传才发现文件不存在。
+            continue
+        d = _catalog_derive(t)
+        try:
+            audio_hash = _sha256_file(audio)
+        except OSError:
+            audio_hash = ""
+        size_mb = audio.stat().st_size / 1048576
+        out.append({
+            "id": t["id"],
+            "clip_id": t.get("clip_id") or "",
+            "audio_sha256": audio_hash,
+            # 生成用的歌名。**发行名不在这里** —— 那是发行侧锁定的身份，
+            # 存在 suno-publisher 的 releases 表，voxflow 不再持有。
+            "title": (t.get("title") or "").strip(),
+            "lyrics": t.get("lyrics") or "",
+            "instrumental": d["instrumental"],
+            "music_type": d["music_type"],
+            "ai_tool": d["ai_tool"],
+            "tags": t.get("tags") or "",
+            "album_desc": t.get("album_desc") or "",
+            "duration": t.get("duration") or 0,
+            "audio_name": audio.name,
+            "cover_name": Path(t.get("cover_file") or "").name,
+            "cover_file": t.get("cover_file") or "",
+            # 插件按体积决定等平台解析多久；给的是转码后的估算，wav 按 1/5 算
+            "audio_mb": round(size_mb / 5 if audio.suffix.lower() == ".wav" else size_mb, 1),
+        })
+    return out
+
+
+@app.get("/api/catalog/costs")
+def catalog_costs() -> dict[str, Any]:
+    """每首作品的**生成成本**（按 provider 拆）。
+
+    成本是生成侧事实：花了多少 credits、按当时单价折多少钱，都记在本仓的
+    usage_events 里。但「这首歌回本了吗」需要配上**平台收益**才答得出来 ——
+    那半边在 suno-publisher（它才有上架记录的播放量和收益）。
+
+    所以这里只给成本，不给回本结论：发行侧拿这份成本配自己的收益算。
+    两个数各归各家，「回本」这个结论只在一个地方产生。
+    """
+    from core import obs
+    return {"costs": obs.track_costs()}
+
+
+@app.post("/api/catalog/{track_id}/lyrics")
+def catalog_fill_lyrics(track_id: str, req: "LyricsBackfillRequest") -> dict[str, Any]:
+    """把歌词补进一首作品 —— **只填空的，绝不覆盖**。
+
+    为什么需要这个写入口：歌词是生成侧的数据（本仓的 `tracks.lyrics`），
+    但「去哪个平台查」要用上架记录里的 `song_id`，那个在 suno-publisher。
+    依赖方向是发行侧 → 生成侧，所以由那边查、往这里写，
+    **不反过来让本仓去读它的库**（那会把单向依赖变成环）。
+
+    两条硬约束：
+
+    1. **只填 `lyrics` 为空的**。已有歌词的一律不动 —— 本地的是生成时的原文
+       （Suno 返回的），平台那份可能是被编辑过或截断的版本。拿平台的覆盖本地的
+       等于把真源换成副本。
+    2. **不做模糊匹配**。调用方给的是 track_id，本仓不按歌名去猜是哪首 ——
+       同名歌会串行（Suno 一次出两首同名）。
+    """
+    from core import pipeline as _pipe
+    if not (req.lyrics or "").strip():
+        raise HTTPException(400, "lyrics 不能为空")
+    t = _pipe.get_track(track_id)
+    if not t:
+        raise HTTPException(404, f"没有这首作品: {track_id}")
+    if (t.get("lyrics") or "").strip():
+        # 不是错误，是「不用做」—— 返回 200 让调用方继续处理下一首
+        return {"ok": True, "skipped": "已有歌词，不覆盖"}
+    _pipe.upsert(track_id, lyrics=req.lyrics)
+    return {"ok": True, "track_id": track_id, "chars": len(req.lyrics)}
+
+
+@app.get("/api/catalog/{track_id}/asset/{kind}")
+def catalog_asset(track_id: str, kind: str):
+    """音频或封面的字节流。kind: audio | cover
+
+    音频一律先转 320k MP3（见 core/release.py 里那条规则的由来：汽水解析大 WAV
+    极慢，会同时报「音频无效」和「非纯音乐请填歌词」两条错，后一条尤其误导）。
+    """
+    from core import pipeline as _pipe
+    from core.release import to_mp3
+
+    if kind not in ("audio", "cover"):
+        raise HTTPException(400, "kind 只能是 audio 或 cover")
+    t = _pipe.get_track(track_id)
+    if not t:
+        raise HTTPException(404, f"没有这首作品: {track_id}")
+
+    rel = (t.get("audio_file") if kind == "audio" else t.get("cover_file")) or ""
+    if not rel:
+        raise HTTPException(404, f"这首没有 {kind} 文件")
+    path = Path(rel) if Path(rel).is_absolute() else BASE_DIR / rel
+    if not path.is_file():
+        raise HTTPException(404, f"文件不在: {path}")
+
+    if kind == "audio":
+        path = to_mp3(path)
+    # 曲库里 wav / m4a / mp3 都有（Suno 下来的是 m4a）。不要用 mimetypes 猜 ——
+    # 它给 .m4a 的是老掉牙的 audio/mp4a-latm，浏览器和平台都不认。
+    media = {
+        ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4",
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+    }.get(path.suffix.lower(), "audio/mpeg" if kind == "audio" else "image/jpeg")
+
+    # filename 要带出去 —— 插件靠文件名判断平台有没有真的收下（不能读 input.files）
+    return FileResponse(str(path), media_type=media, filename=path.name)
+
+
+# ── 发行资产 API（给发行工具用）────────────────────────────
+#
+# 消费方在音乐平台的发布页里跑，要两样东西：元数据（填表）和文件（上传）。
+# 两者都只在 127.0.0.1 上流转，不出本机 —— 延续 VoxFlow「音频不出本机」的口径。
+# 消费方仓库：https://gitlab.com/xianling-music/xianling-music
+#
+# 响应里的 clip_id / audio_sha256 是**关联键**，别当噪音删：发行台账拆去了
+# suno-publisher 的独立 sqlite，跨库没有外键，只能靠这两个字段认领作品。

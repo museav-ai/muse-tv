@@ -12,3 +12,8 @@ dist/
 # 打包产物
 apps/reel-studio-wails/resources/
 dist/pkg-*/
+
+# 内置语音引擎运行环境
+voice-engine/.venv/
+voice-engine/**/__pycache__/
+voice-engine/*.egg-info/

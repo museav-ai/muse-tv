@@ -1,0 +1,390 @@
+@import "./tokens.css";
+
+/* ==========================================
+   VoxFlow 纯净精密声学深色系统 (Clean Precision Dark Mode)
+   ========================================== */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
+  background-color: var(--vf-bg-0);
+  color: var(--vf-text-1);
+  overflow: hidden;
+  letter-spacing: -0.012em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#app {
+  height: 100%;
+  background: var(--vf-bg-0);
+}
+
+/* 统一键盘聚焦轮廓 —— 键盘用户的命 */
+*:focus-visible {
+  outline: 2px solid var(--vf-primary);
+  outline-offset: 2px;
+  border-radius: var(--vf-radius-xs);
+}
+/* 输入框自身的 outline 跟自带的 focus 边框冲突，去掉 */
+.n-input:focus-visible,
+.n-select:focus-visible,
+.n-button:focus-visible {
+  outline: none;
+}
+
+/* ── 布局透明 ── */
+.n-layout,
+.n-layout-scroll-container,
+.n-layout-sider,
+.n-layout-header,
+.n-layout-content {
+  background-color: transparent !important;
+}
+
+/* ── 顶部 Header ── */
+.app-header {
+  height: var(--vf-header-h);
+  background: rgba(9, 9, 12, 0.78);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 1px solid var(--vf-border);
+  position: relative;
+  z-index: 20;
+}
+
+/* ── 侧栏 ── */
+.n-layout-sider {
+  background: var(--vf-bg-1) !important;
+}
+
+/* ── Tabs ── */
+.n-tabs.n-tabs--line-type .n-tabs-tab {
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 14px !important;
+  margin: 0 2px;
+  border-radius: var(--vf-radius-full);
+  transition: color 0.15s, background 0.15s;
+  color: var(--vf-text-2) !important;
+}
+.n-tabs.n-tabs--line-type .n-tabs-tab:hover {
+  color: var(--vf-text-1) !important;
+  background: var(--vf-bg-hover);
+}
+.n-tabs.n-tabs--line-type .n-tabs-tab.n-tabs-tab--active {
+  color: var(--vf-primary-hover) !important;
+  background: var(--vf-primary-soft) !important;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vf-primary) 35%, transparent);
+}
+.n-tabs.n-tabs--line-type .n-tabs-bar { display: none !important; }
+
+/* ── 卡片 ── */
+.n-card {
+  background: var(--vf-bg-2) !important;
+  border: 1px solid var(--vf-border) !important;
+  border-radius: var(--vf-radius-md) !important;
+  box-shadow: var(--vf-shadow-card);
+  transition: border-color 0.2s, background 0.2s;
+}
+.n-card:hover {
+  border-color: var(--vf-border-strong) !important;
+}
+
+/* ── 按钮 ── */
+.n-button {
+  font-weight: 500;
+  border-radius: var(--vf-radius-sm) !important;
+  transition: all 0.15s var(--vf-ease) !important;
+}
+.n-button:not(.n-button--disabled):active {
+  transform: scale(0.97);
+}
+.n-button--primary-type {
+  font-weight: 600 !important;
+  box-shadow: var(--vf-glow);
+}
+.n-button--primary-type:hover:not(.n-button--disabled) {
+  box-shadow: var(--vf-glow-strong);
+  transform: translateY(-1px);
+}
+
+/* ── 主行动按钮 ──────────────────────────────────────────
+ *
+ * 全站唯一定义。别再在组件的 scoped style 里写第二份：scoped 会带
+ * [data-v-x] 属性选择器，特异性比这里高，写了就静默赢过全局，
+ * 于是每个页面的主按钮各长各的（这个项目已经发生过一次）。
+ * 尺寸变体用 .small，语义变体用 .action-*，颜色一律从 token 来。
+ */
+.primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 18px;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: var(--vf-radius-sm);
+  background: var(--vf-primary);
+  border: 1px solid var(--vf-primary);
+  color: #fff;
+  box-shadow: var(--vf-glow);
+  cursor: pointer;
+  transition: all 0.15s var(--vf-ease);
+}
+.primary-btn:hover:not(:disabled) {
+  background: var(--vf-primary-hover);
+  border-color: var(--vf-primary-hover);
+  box-shadow: var(--vf-glow-strong);
+  transform: translateY(-1px);
+}
+.primary-btn:disabled {
+  opacity: 0.35;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+.primary-btn.small {
+  gap: 4px;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+/* 次级按钮 —— 跟 .primary-btn 同源同尺寸体系。
+ *
+ * 2026-09-12 收拢：这个类原本在 7 个组件的 scoped style 里各写一遍，
+ * 已经分叉成 4 种尺寸（padding 5/6/7px、gap 4/5/6px，OpsTab 那份还是
+ * 透明底），同一屏里两个次级按钮大小都不一样 —— 这正是上面那段注释
+ * 警告过的事，上次只收了 primary，ghost 漏了。
+ *
+ * 尺寸对齐 .primary-btn.small，两者并排时才不会高低不齐。
+ */
+.ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: var(--vf-radius-sm);
+  background: var(--vf-bg-3);
+  border: 1px solid var(--vf-border);
+  color: var(--vf-text-2);
+  cursor: pointer;
+  transition: all 0.15s var(--vf-ease);
+}
+.ghost-btn:hover:not(:disabled) {
+  background: var(--vf-bg-hover);
+  border-color: var(--vf-border-strong);
+  color: var(--vf-text-1);
+}
+.ghost-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ghost-btn.small {
+  gap: 3px;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+/* ── 输入框 ── */
+.n-input {
+  background-color: var(--vf-bg-3) !important;
+  border: 1px solid var(--vf-border) !important;
+  border-radius: var(--vf-radius-sm) !important;
+  transition: border-color 0.15s, background 0.15s !important;
+  font-size: 13px;
+  color: var(--vf-text-1) !important;
+}
+.n-input:hover {
+  border-color: var(--vf-border-strong) !important;
+}
+.n-input--focus,
+.n-input:focus-within {
+  background-color: var(--vf-bg-2) !important;
+  border-color: var(--vf-primary) !important;
+  box-shadow: 0 0 0 3px var(--vf-primary-soft) !important;
+}
+.n-input .n-input__textarea-el,
+.n-input .n-input__input-el {
+  color: var(--vf-text-1) !important;
+}
+.n-input .n-input__placeholder {
+  color: var(--vf-text-3) !important;
+}
+
+/* ── Popover / Dropdown / Modal ── */
+.n-popover,
+.n-dropdown-menu,
+.n-select-menu,
+.n-modal,
+.n-card.n-modal {
+  background: var(--vf-bg-2) !important;
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid var(--vf-border-strong) !important;
+  border-radius: var(--vf-radius-md) !important;
+  box-shadow: var(--vf-shadow-elevated);
+}
+
+/* ── Switch ── */
+.n-switch--active .n-switch__rail {
+  background-color: var(--vf-primary) !important;
+}
+
+/* ── Slider ── */
+.n-slider .n-slider-rail {
+  background-color: var(--vf-bg-3) !important;
+}
+.n-slider .n-slider-fill {
+  background: linear-gradient(90deg, var(--vf-primary), var(--vf-primary-hover)) !important;
+}
+.n-slider .n-slider-handle-wrapper {
+  background-color: transparent !important;
+}
+
+/* ── Progress ── */
+.n-progress .n-progress-rail {
+  background-color: var(--vf-bg-3) !important;
+}
+
+/* ── 滚动条 ── */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: var(--vf-radius-full);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+/* ── 通用 utility ── */
+.tab-content-container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vf-space-4);
+  max-width: 1320px;
+  margin: 0 auto;
+  width: 100%;
+  padding: 0 0 var(--vf-space-8);
+}
+
+/* 页面头：标题 + 一句用途 + 右侧操作。不加卡片底，不写营销口号 ——
+   导航已经告诉用户「在哪」，这里只回答「这页能做什么、下一步按什么」。 */
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vf-space-6);
+  padding: var(--vf-space-2) 0 var(--vf-space-4);
+  border-bottom: 1px solid var(--vf-border);
+}
+.page-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--vf-text-1);
+}
+.page-sub {
+  margin: var(--vf-space-1) 0 0;
+  max-width: 80ch;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--vf-text-2);
+}
+.page-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--vf-space-2);
+}
+@media (max-width: 760px) {
+  .page-head { flex-direction: column; align-items: flex-start; }
+}
+
+.tab-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--vf-text-1);
+}
+
+/* 链接颜色 */
+a {
+  color: var(--vf-primary-hover);
+  text-decoration: none;
+  transition: color 0.15s;
+}
+a:hover { color: var(--vf-primary); }
+
+/* 全局紧凑滚动容器 */
+.scroll-y {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+/* ── 表单标签：图标 + 文字 ────────────────────────────────
+ *
+ * 老屏幕（克隆 / 设计 / 剧本 / AI 音乐）的表单标签原本是 emoji 开头，
+ * 和 Icon.vue 存在的理由直接冲突 —— 那个文件头写得很清楚：emoji 在
+ * Win / mac / Linux 三套系统上渲染完全不同，也不能跟着主题变色，
+ * 而其它地方（导航、看板、运营台）一直用的是 SVG 图标。
+ * 同一个产品里两套图标语言，是最容易被忽略、又最显廉价的不一致。
+ *
+ * 换成 <Icon> 之后需要的对齐规则写在这里**一次**，不在五个组件里各写一遍
+ * —— 那正是当初 emoji 能散开的原因：每处各写各的，没有一个共同的地方。
+ * 这些 class 的 scoped 样式都没有设 display，所以全局规则能生效。
+ */
+.form-label,
+.param-label,
+.meta-label,
+.line-label,
+.panel-title,
+.lines-title,
+.chart-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 标签里的图标比文字淡一档：它是定位提示，不该跟文字抢注意力。 */
+.form-label > .vf-icon,
+.param-label > .vf-icon,
+.meta-label > .vf-icon,
+.line-label > .vf-icon {
+  color: var(--vf-text-3);
+}
+
+
+/* ── 品牌辉光 ──────────────────────────────────────────────
+ *
+ * naive 的 Button 主题变量里没有 box-shadow 字段，这是**唯一**配不进
+ * themeOverrides 的东西。所以它以 class 形式附加在 <n-button> 上，
+ * 而不是成为再手写一个 .primary-btn 的理由。
+ *
+ *   <n-button type="primary" class="glow">生成音乐</n-button>
+ */
+.glow:not(:disabled) { box-shadow: var(--vf-glow); }
+.glow:not(:disabled):hover {
+  box-shadow: var(--vf-glow-strong);
+  transform: translateY(-1px);
+}
+
+/* naive 的 Button 内容区默认不给 gap，而这个项目几乎每颗按钮都是
+ * 「图标 + 文字」—— 不补的话全站按钮都是 ▶生成音乐 这样挤在一起。
+ * 原来手写 <button> 时 gap 写在 .primary-btn 里，换成组件后那条没了。 */
+.n-button .n-button__content {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.n-button--small-type .n-button__content { gap: 4px; }

@@ -1,0 +1,142 @@
+/**
+ * VoxFlow 声学设计系统 (Precision Audio Dark System)
+ * 核心原则：深邃纯净底色 + 发丝级微边框 + **品牌辉光作为唯一强调手段**。
+ *
+ * 关于辉光：品牌 logo 的视觉语言就是「发光的冷靛蓝」，产品内必须能看见它，
+ * 否则 logo 和界面是两个品牌。这里曾写着「彻底净化杂色 / 极度克制的单色冷光」，
+ * 结果是主按钮被硬写成白底黑字、--vf-primary-glow 全站零引用 —— 界面确实很干净，
+ * 也确实没有任何人认得出这是 VoxFlow。克制指的是**只在交互焦点上用**
+ * （主按钮 / 输入焦点 / 当前 tab / 进行中状态），不是不用。
+ *
+ * 这里是全站颜色/阴影/圆角/间距的唯一来源。
+ * 组件里要写颜色 / 阴影 / 间距，先看这里有没有对应 token —— 没有就加，
+ * 而不是去组件里硬写一遍。颜色再写到代码里 = token 名存实亡。
+ */
+
+:root {
+  /* ── 纯净灰阶底色：深邃、克制、无彩色污染 ── */
+  --vf-bg-0: #050507;           /* 全局最深底色 */
+  --vf-bg-1: #09090c;           /* 主画布、模态遮罩 */
+  --vf-bg-2: #121216;           /* 主面板、侧边栏、卡片 */
+  --vf-bg-3: #18181d;           /* 嵌套输入区、深色槽位 */
+  --vf-bg-4: #1f1f25;           /* 二级嵌套、计数条 */
+  --vf-bg-hover: rgba(255, 255, 255, 0.045);
+  --vf-bg-active: rgba(255, 255, 255, 0.08);
+  --vf-bg-tooltip: #26262b;     /* tooltip、抽屉顶 */
+
+  /* ── 高清锐利文字层级：纯白到冷灰，高对比度 ── */
+  --vf-text-1: #ffffff;         /* 主标题、核心文字 (100% 对比) */
+  --vf-text-2: #a1a1aa;         /* 次要说明、副标题 */
+  --vf-text-3: #71717a;         /* 占位符、辅助参数 */
+  --vf-text-4: #3f3f46;         /* 极淡边角标签 */
+
+  /* ══════════════════════════════════════════════════════════════
+   *  主题色 —— 全站唯一真源。换品牌色只改下面这一行。
+   *
+   *  2026-09-12 之前不是这样：同一个 #6366f1 以 hex 和 rgb(99,102,241)
+   *  两种写法散在 6 个文件里共 21 处，改主题色要翻遍全项目改 21 遍，
+   *  漏一处就是一块颜色对不上的角落 —— 「配置一次就生效」根本做不到。
+   *
+   *  现在所有衍生色都用 color-mix 从 --vf-primary 算出来，包括 naive-ui：
+   *  App.vue 的 themeOverrides 用 readVar() 读的就是这里，组件库跟着一起变。
+   *  不要再往下面写第二个 hex —— 写了就等于把真源劈成两半。
+   *
+   *  ── 这个色是从 logo 来的，不是挑好看选的 ──
+   *
+   *  实测 assets/branding/logo-icon.png 发光核心：#7080ff，色相 233.3°、
+   *  饱和度 1.00。本变量 #6366f1 色相 238.7° —— 同族，差 5.4°，
+   *  肉眼是同一个蓝紫，但**不是精确取自 logo**（历史遗留，没人记录过来源）。
+   *
+   *  为什么是冷靛蓝：logo 先定的，界面跟随。2026-09-12 前界面一处品牌色
+   *  都没有（主按钮硬写白底黑字），664c8dd 才把界面拉回 logo 的调性 ——
+   *  「界面和 logo 脱节」是这个项目真实发生过的问题，不是假想。
+   *
+   *  ⚠️ 改这个色 = 改品牌，不是改皮肤。要换必须成套换，缺一项就是新的脱节：
+   *     1. 这里的 --vf-primary
+   *     2. assets/branding/logo-icon.png 与 favicon.png（重新出图）
+   *     3. README / 社交 banner 里的品牌视觉
+   *     4. （原第 4 项「PublishTab 的 promoForm.accent1/accent2 宣推视频封面
+   *        渐变」已作废 —— PublishTab 随 2026-10-10 的发行拆分从本仓删除，
+   *        本仓现在没有宣推封面渐变参数，换品牌色不用管这一项。）
+   *  并且要说得出换色的理由。⚠️ **此处必须诚实**：这个项目至今**没有任何
+   *  文档记录过 logo 的寓意和选靛蓝的原因** —— README 只有一个 <img>，
+   *  docs/ 里没有品牌文档。（此处一度写着「冷靛蓝对应精密、克制、不抢内容
+   *  风头」，那是 agent 自己推断的，不是项目定过的说法，已删。）
+   *  在作者补上品牌定义之前，别把任何解读当成既定事实往下传。
+   * ══════════════════════════════════════════════════════════════ */
+  --vf-primary: #6366f1;        /* ← 唯一真源。改它之前先看上面那段 ⚠️ */
+
+  /* 以下全部派生，不要手填颜色值 */
+  --vf-primary-hover:  color-mix(in srgb, var(--vf-primary) 72%, #fff);
+  --vf-primary-active: color-mix(in srgb, var(--vf-primary) 82%, #000);
+  --vf-primary-soft:   color-mix(in srgb, var(--vf-primary) 12%, transparent);
+  --vf-primary-glow:   color-mix(in srgb, var(--vf-primary) 20%, transparent);
+  /* 可直接落在 box-shadow 上的辉光：内 1px 亮边 + 外扩散，对应 logo 的「线 + 晕」 */
+  --vf-glow:
+    0 0 0 1px color-mix(in srgb, var(--vf-primary) 35%, transparent),
+    0 6px 24px -4px color-mix(in srgb, var(--vf-primary) 45%, transparent);
+  --vf-glow-strong:
+    0 0 0 1px color-mix(in srgb, var(--vf-primary) 50%, transparent),
+    0 8px 32px -4px color-mix(in srgb, var(--vf-primary) 65%, transparent);
+
+  /* ── 语义状态：低饱和度精密指示 ── */
+  --vf-ok: #22c55e;
+  --vf-ok-soft: rgba(34, 197, 94, 0.12);
+  --vf-warn: #eab308;
+  --vf-warn-soft: rgba(234, 179, 8, 0.10);
+  --vf-err: #ef4444;
+  --vf-err-soft: rgba(239, 68, 68, 0.10);
+  --vf-info: #5f7d95;
+
+  /* ── 发行平台品牌色：识别用，不随主题翻转 ── */
+  --vf-plat-qishui: #2EE6D6;
+  --vf-plat-qishui-soft: rgba(46, 230, 214, 0.14);
+  --vf-plat-netease: #EC4141;
+  --vf-plat-netease-soft: rgba(236, 65, 65, 0.14);
+  --vf-plat-tencent: #31C27C;
+  --vf-plat-tencent-soft: rgba(49, 194, 124, 0.14);
+
+  /* ── 发丝级精密边框 (1px Crisp Hairlines) ── */
+  --vf-border: rgba(255, 255, 255, 0.07);
+  --vf-border-strong: rgba(255, 255, 255, 0.14);
+  --vf-border-focus: rgba(255, 255, 255, 0.25);
+
+  /* ── 几何圆角：利落硬朗，兼具苹果流线 ── */
+  --vf-radius-xs: 4px;
+  --vf-radius-sm: 8px;
+  --vf-radius-md: 12px;
+  --vf-radius-lg: 16px;
+  --vf-radius-xl: 20px;
+  --vf-radius-full: 999px;
+
+  /* ── 间距阶梯：4px 基线 ── */
+  --vf-space-1: 4px;
+  --vf-space-2: 8px;
+  --vf-space-3: 12px;
+  --vf-space-4: 16px;
+  --vf-space-5: 20px;
+  --vf-space-6: 24px;
+  --vf-space-7: 32px;
+  --vf-space-8: 40px;
+
+  /* ── 极致纯净阴影 ── */
+  --vf-shadow-card: 0 4px 20px rgba(0, 0, 0, 0.5);
+  --vf-shadow-elevated: 0 12px 36px rgba(0, 0, 0, 0.7);
+  --vf-shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.6);
+
+  /* ── 布局常量 ── */
+  /* 字号阶梯：正文最小 12px，不再出现 10/11px 的按钮字 */
+  --vf-fs-xs: 12px;
+  --vf-fs-sm: 13px;
+  --vf-fs-md: 14px;
+  --vf-fs-lg: 16px;
+  --vf-fs-xl: 22px;
+  --vf-header-h: 56px;
+  --vf-player-h: 72px;
+  --vf-sider-w: 280px;
+  --vf-sider-w-collapsed: 64px;
+
+  /* ── 动效曲线：苹果式 ease-out 风味 ── */
+  --vf-ease: cubic-bezier(0.25, 0.8, 0.25, 1);
+  --vf-ease-quick: cubic-bezier(0.4, 0, 0.2, 1);
+}

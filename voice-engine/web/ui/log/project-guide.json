@@ -1,0 +1,26 @@
+{
+  "projectType": "Vue",
+  "sourceDir": "src",
+  "detected": {
+    "frameworks": [
+      "Vue"
+    ],
+    "packageManager": "npm",
+    "viteConfig": "vite.config.js",
+    "tsConfig": "tsconfig.json",
+    "alias": true,
+    "apiLayer": [
+      "src/api"
+    ],
+    "businessLayer": [
+      "src/stores"
+    ],
+    "routeLayer": [
+      "src/router"
+    ],
+    "configLayer": [
+      "src/config"
+    ]
+  },
+  "suggestions": []
+}

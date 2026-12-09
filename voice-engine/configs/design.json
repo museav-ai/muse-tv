@@ -1,0 +1,12 @@
+{
+  "type": "design",
+  "content_type": "movie",
+  "model_size": "1.7B",
+  "model_type": "VoiceDesign",
+  "voice_name": "ai_girlfriend_v1",
+  "commit_to_temp": false,
+  "text": "我在呢，今天也会一直陪着你。",
+  "tone": "年轻女性，贴耳近讲，音色温暖细腻，语速偏慢，咬字清晰但不过分播音腔。开头直接入字，不要前置气口、笑声、喘息或任何杂音。",
+  "emotion": "温柔，依恋，安抚，轻微撒娇，稳定陪伴感",
+  "output_filename": "AI女友_设计试听_v1.wav"
+}

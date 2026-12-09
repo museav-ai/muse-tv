@@ -48,14 +48,17 @@ function inspect(home) {
   // 目录从 models/Base-1.7B 变成 models-mlx/Base-1.7B-8bit（voxflow core/paths.py
   // 的注释原话：models/ 现在没有任何代码读它）。两处都查，旧布局留着兜底。
   const hasModel =
+    existsSync(join(homedir(), '.muse-tv/voice/models-mlx/Base-1.7B-8bit')) ||
     existsSync(join(homedir(), '.voxflow/models-mlx/Base-1.7B-8bit')) ||
     existsSync(join(home, 'models/Base-1.7B'))
 
   let personas = []
   // personas 同理在数据目录，不在 repo
-  const pf = existsSync(join(homedir(), '.voxflow/configs/personas.json'))
-    ? join(homedir(), '.voxflow/configs/personas.json')
-    : join(home, 'configs/personas.json')
+  const pf = existsSync(join(homedir(), '.muse-tv/voice/configs/personas.json'))
+    ? join(homedir(), '.muse-tv/voice/configs/personas.json')
+    : existsSync(join(homedir(), '.voxflow/configs/personas.json'))
+      ? join(homedir(), '.voxflow/configs/personas.json')
+      : join(home, 'configs/personas.json')
   if (existsSync(pf)) {
     try { personas = Object.keys(JSON.parse(readFileSync(pf, 'utf-8')) || {}) } catch { /* 坏文件当没有 */ }
   }
