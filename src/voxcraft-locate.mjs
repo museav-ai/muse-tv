@@ -17,9 +17,11 @@ import { join } from 'node:path'
 /** 常见安装位置。按用户的目录约定，app/ 是成品应用该在的地方，排最前。 */
 const CANDIDATE_HOMES = [
   process.env.VOXCRAFT_HOME,
+  join(import.meta.dirname, '..', 'voice-engine'),
   // 2026-08-30 那次改名（commit a6f6b85「仓库、目录、前端包名全部对齐 VoxFlow」）
   // 只改了项目自己，这份候选表没跟 —— 四条路径全部落空、判定成「没装」，
   // 然后去重装一遍 4.2GB 的模型。新名放前面，旧名保留兜底。
+  join(homedir(), 'dev/ai-apps/voxflow'),
   join(homedir(), 'dev/video/voxflow'),
   join(homedir(), 'dev/github/app/voxflow'),
   join(homedir(), 'dev/github/webkubor/voxflow'),
