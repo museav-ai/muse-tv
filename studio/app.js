@@ -3,6 +3,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&a
 import { recommendationControls } from '/recommendation-controls.js'
 import { voiceLibrary } from '/voice-library.js'
 import { workflowPanel } from '/workflow-panel.js'
+import { initCommandPalette } from '/command-palette.js'
 let state = { projects: [], assets: [], jobs: [], templates: [] }, providers = {}, mode = 'video', filter = 'all'
 let projectId = localStorage.getItem('reel-project'), previewId, selected = [], lastAssets = '', lastJobs = '', lastProjects = '', uploadTarget
 const kinds = { video: '视频', image: '图片', speech: '配音', clone: '克隆配音', 'voice-design': '新建音色', recommendation: '项目推荐', talk: '口播视频', export: '合成' }
@@ -773,6 +774,36 @@ async function boot() {
     if (!state.projects.length) { const project = await api('/api/projects', { method: 'POST', body: JSON.stringify({ name: '我的第一支短片' }) }); projectId = project.id; localStorage.setItem('reel-project', projectId); await refresh() }
     loadDraft(); await connections(); loadBgmLibrary()
   } catch (error) { message(error.message, true) }
+  const palette = initCommandPalette({
+    getActions: () => {
+      const modeActions = Array.from(document.querySelectorAll('.tabs [data-mode]')).map(btn => ({
+        label: `切换模式：${btn.textContent.trim()}`,
+        group: '模式',
+        keywords: btn.dataset.mode,
+        run: () => btn.click(),
+      }))
+      const projectActions = (state.projects || []).map(p => ({
+        label: `切换项目：${p.name}`,
+        group: '项目',
+        keywords: p.id,
+        run: () => {
+          const sel = $('active-project')
+          if (sel) { sel.value = p.id; sel.dispatchEvent(new Event('change', { bubbles: true })) }
+        },
+      }))
+      return [
+        ...modeActions,
+        { label: '管理声音库', group: '声音', keywords: 'voice library', run: () => $('sidebar-voice-library')?.click() },
+        { label: '检查本地语音模型', group: '声音', keywords: 'model download base-1.7b', run: () => { document.querySelector('.tabs [data-mode="recommendation"]')?.click(); $('check-voice-model')?.click() } },
+        { label: '新建项目', group: '项目', keywords: 'new project', run: () => $('new-project-top')?.click() },
+        { label: '导入素材', group: '素材', keywords: 'upload import', run: () => $('upload-top')?.click() },
+        { label: '刷新连接状态', group: '系统', keywords: 'refresh connections', run: () => $('refresh-connections')?.click() },
+        { label: '查看工具连接详情', group: '系统', keywords: 'connections dialog', run: () => $('connections')?.click() },
+        ...projectActions,
+      ]
+    },
+  })
+  if ($('open-palette')) $('open-palette').onclick = () => palette.open()
   let busy = false
   setInterval(async () => { if (busy || document.hidden) return; busy = true; try { await refresh() } catch (error) { message('工作台连接中断，请检查本地服务。' + error.message, true) } finally { busy = false } }, 3000)
 }

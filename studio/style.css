@@ -64,3 +64,16 @@ dialog{border:1px solid var(--line);border-radius:12px;padding:28px;width:min(50
 .inline-row{display:flex;gap:10px;align-items:center}
 .inline-row select{flex:1;min-width:0}
 .inline-row .text-button{flex:none;white-space:nowrap}
+
+.topbar-actions{display:flex;align-items:center;gap:8px}
+dialog.studio-palette{border:1px solid rgba(15,23,42,.12);border-radius:16px;padding:0;width:min(540px,calc(100vw - 32px));max-height:min(440px,72vh);background:rgba(255,255,255,.94);backdrop-filter:blur(18px);box-shadow:0 24px 60px rgba(15,23,42,.18);overflow:hidden;margin-top:12vh}
+dialog.studio-palette::backdrop{background:rgba(15,23,42,.28);backdrop-filter:blur(4px)}
+.studio-palette-head{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid rgba(15,23,42,.08)}
+.studio-palette-head input{flex:1;border:0;outline:0;background:transparent;font:inherit;font-size:14px}
+.studio-palette-head kbd,.studio-palette-item kbd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:2px 6px;border-radius:5px;border:1px solid rgba(15,23,42,.14);color:#64748b}
+.studio-palette-list{list-style:none;margin:0;padding:6px;max-height:340px;overflow-y:auto}
+.studio-palette-item{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;border:0;background:transparent;text-align:left;padding:9px 12px;border-radius:10px;cursor:pointer;font:inherit;font-size:13px}
+.studio-palette-item[aria-selected="true"],.studio-palette-item:hover{background:rgba(16,185,129,.12)}
+.studio-palette-meta{display:flex;align-items:center;gap:8px}
+.studio-palette-group{font-size:11px;color:#64748b}
+.studio-palette-empty{padding:24px 16px;text-align:center;color:#64748b;font-size:13px}

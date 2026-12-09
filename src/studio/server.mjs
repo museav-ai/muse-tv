@@ -596,7 +596,7 @@ export function createStudio({ root = process.env.REEL_STUDIO_HOME || join(homed
         fail('接口不存在', 404)
       }
       if (req.method !== 'GET') fail('方法不支持', 405)
-      const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/recommendation-controls.js': ['recommendation-controls.js', 'text/javascript'], '/voice-library.js': ['voice-library.js', 'text/javascript'], '/workflow-panel.js': ['workflow-panel.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] }
+      const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/command-palette.js': ['command-palette.js', 'text/javascript'], '/recommendation-controls.js': ['recommendation-controls.js', 'text/javascript'], '/voice-library.js': ['voice-library.js', 'text/javascript'], '/workflow-panel.js': ['workflow-panel.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] }
       const entry = files[path]
       if (!entry) fail('页面不存在', 404)
       res.setHeader('content-type', `${entry[1]}; charset=utf-8`); res.end(readFileSync(join(web, entry[0])))
