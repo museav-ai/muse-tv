@@ -2416,5 +2416,85 @@
     } catch (err) {
       console.error(err)
     }
+    var fbBtn = document.getElementById('btn-open-feedback')
+    var fbDialog = document.getElementById('feedback-dialog')
+    var fbForm = document.getElementById('feedback-form')
+    var fbStatus = document.getElementById('fb-status')
+    if (fbBtn && fbDialog && fbForm) {
+      fbBtn.addEventListener('click', function () {
+        if (fbStatus) fbStatus.textContent = ''
+        fbDialog.showModal()
+      })
+      var fbCancel = document.getElementById('fb-cancel')
+      if (fbCancel) fbCancel.addEventListener('click', function () { fbDialog.close() })
+      fbForm.addEventListener('submit', function (e) {
+        e.preventDefault()
+        var api = window.go && window.go.main && window.go.main.App
+        if (!api || !api.SubmitFeedback) {
+          if (fbStatus) fbStatus.textContent = '仅桌面端支持提交'
+          return
+        }
+        if (fbStatus) fbStatus.textContent = '正在提交…'
+        api.SubmitFeedback(
+          document.getElementById('fb-kind').value,
+          document.getElementById('fb-title').value,
+          document.getElementById('fb-body').value,
+          ''
+        ).then(function (res) {
+          var seq = res && res.item && res.item.seq
+          if (fbStatus) fbStatus.textContent = seq ? ('已提交（单号 #' + seq + '）') : '已提交，感谢反馈！'
+          fbForm.reset()
+        }).catch(function (err) {
+          if (fbStatus) fbStatus.textContent = '提交失败：' + String(err)
+        })
+      })
+    }
+
+    var upBtn = document.getElementById('btn-check-update')
+    var upDialog = document.getElementById('update-dialog')
+    var upText = document.getElementById('update-status-text')
+    var upNotes = document.getElementById('update-notes-text')
+    var upInstall = document.getElementById('update-install')
+    var upClose = document.getElementById('update-close')
+    var latestAssetUrl = ''
+    if (upBtn && upDialog) {
+      if (upClose) upClose.addEventListener('click', function () { upDialog.close() })
+      upBtn.addEventListener('click', function () {
+        var api = window.go && window.go.main && window.go.main.App
+        if (upText) upText.textContent = '正在检查最新版本…'
+        if (upNotes) upNotes.textContent = ''
+        if (upInstall) upInstall.classList.add('hidden')
+        upDialog.showModal()
+        if (!api || !api.CheckUpdate) {
+          if (upText) upText.textContent = '仅桌面端支持检查更新'
+          return
+        }
+        api.CheckUpdate().then(function (info) {
+          if (info && info.update_available) {
+            if (upText) upText.textContent = '发现新版本 v' + info.latest + '（当前 v' + info.current + '）'
+            if (upNotes) upNotes.textContent = info.notes || ''
+            latestAssetUrl = info.asset_url || ''
+            if (upInstall && latestAssetUrl) upInstall.classList.remove('hidden')
+          } else {
+            if (upText) upText.textContent = '已是最新版本 v' + ((info && info.current) || '0.2.0')
+            if (upNotes) upNotes.textContent = (info && info.notes) || ''
+          }
+        }).catch(function (err) {
+          if (upText) upText.textContent = '检查失败：' + String(err)
+        })
+      })
+      if (upInstall) {
+        upInstall.addEventListener('click', function () {
+          var api = window.go && window.go.main && window.go.main.App
+          if (!api || !api.InstallUpdate || !latestAssetUrl) return
+          upInstall.disabled = true
+          if (upText) upText.textContent = '正在下载更新并替换应用…'
+          api.InstallUpdate(latestAssetUrl).catch(function (err) {
+            upInstall.disabled = false
+            if (upText) upText.textContent = '更新失败：' + String(err)
+          })
+        })
+      }
+    }
   })
 })()
