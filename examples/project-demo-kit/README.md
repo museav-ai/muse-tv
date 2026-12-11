@@ -8,9 +8,9 @@
 | 环节 | 工具 | 位置 |
 |---|---|---|
 | 逐句文案 | LLM（每行一句，一句一镜） | `captions.txt`（从 `captions.example.txt` 改） |
-| 版式模板 | muse·tv（HTML/CSS，5 套） | `~/dev/video/muse-tv` |
+| 版式模板 | muse·tv（HTML/CSS，5 套） | `~/dev/ai-apps/muse-tv` |
 | 素材截图 | Playwright（HTML → PNG） | `shoot.mjs` |
-| 配音 | voxflow（本地 Qwen3-TTS） | `~/dev/video/voxflow` |
+| 配音 | voxflow（本地 Qwen3-TTS） | `~/dev/ai-apps/muse-tv/voice-engine` |
 | 合成 | muse·tv `reel make` | 同上 |
 | GIF 导出 | ffmpeg（palettegen/paletteuse） | 系统 |
 
@@ -37,7 +37,7 @@ bun run shoot.mjs
 
 ### 3. 准备配音音色（只需一次）
 ```bash
-cd ~/dev/video/voxflow
+cd ~/dev/ai-apps/muse-tv/voice-engine
 .venv/bin/voice design demo_narrator "你的 API key，正在明文流进 AI 的上下文" \
   --tone "沉稳、清晰、专业" --commit
 # design 不写 ref_text，手动补一句（就是上面那个朗读文本）：
@@ -46,11 +46,11 @@ bun -e "const p='$HOME/.voxflow/configs/personas.json'; const j=await Bun.file(p
 
 ### 4. 合成
 ```bash
-cd ~/dev/video/muse-tv
+cd ~/dev/ai-apps/muse-tv
 npx github:museav-ai/muse-tv make --template landscape-product \
   --title "kyvault" --subtitle "AI 时代的密钥管家" --footer "github.com/webkubor/kyvault" \
-  --assets ~/dev/video/muse-tv/examples/project-demo-kit/shots \
-  --caps ~/dev/video/muse-tv/examples/project-demo-kit/captions.txt \
+  --assets ~/dev/ai-apps/muse-tv/examples/project-demo-kit/shots \
+  --caps ~/dev/ai-apps/muse-tv/examples/project-demo-kit/captions.txt \
   --size 1920x1080 --voice demo_narrator \
   --out out.mp4
 ```
