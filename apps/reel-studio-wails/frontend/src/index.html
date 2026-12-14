@@ -45,6 +45,10 @@
             素材与成片留在这台机器上<br />
             AI 分镜会连接你配置的模型服务
           </p>
+          <div class="mt-3 flex items-center gap-2">
+            <button id="btn-check-update" type="button" class="btn btn-ghost btn-sm flex-1">检查更新</button>
+            <button id="btn-open-feedback" type="button" class="btn btn-ghost btn-sm flex-1">问题反馈</button>
+          </div>
         </div>
       </aside>
 
@@ -630,6 +634,38 @@
         <div class="mt-4 flex justify-end gap-2"><button id="bind-workspace-cancel" type="button" class="btn btn-ghost btn-sm">取消</button><button type="submit" class="btn btn-primary btn-sm">绑定</button></div>
       </form>
     </dialog>
+    <dialog id="feedback-dialog" class="w-[460px] max-w-[92vw] rounded-lg border border-line bg-surface p-5 shadow-pop" aria-labelledby="feedback-title">
+      <form id="feedback-form">
+        <h2 id="feedback-title" class="text-base font-semibold">问题反馈与建议</h2>
+        <p class="help">反馈将直接进入 CS 收件箱并附带当前版本号。</p>
+        <label class="label mt-4" for="fb-kind">类型</label>
+        <select id="fb-kind" class="input input-md">
+          <option value="bug">故障缺陷 (Bug)</option>
+          <option value="request">功能建议 (Request)</option>
+          <option value="question">使用咨询 (Question)</option>
+        </select>
+        <label class="label mt-3" for="fb-title">标题</label>
+        <input id="fb-title" class="input input-md" required maxlength="120" placeholder="简要描述问题或建议" />
+        <label class="label mt-3" for="fb-body">详细说明</label>
+        <textarea id="fb-body" class="input input-md" rows="4" required maxlength="4000" placeholder="复现步骤或期望效果"></textarea>
+        <p id="fb-status" class="help mt-2" role="status"></p>
+        <div class="mt-4 flex justify-end gap-2">
+          <button id="fb-cancel" type="button" class="btn btn-ghost btn-sm">取消</button>
+          <button id="fb-submit" type="submit" class="btn btn-primary btn-sm">提交反馈</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="update-dialog" class="w-[460px] max-w-[92vw] rounded-lg border border-line bg-surface p-5 shadow-pop" aria-labelledby="update-title">
+      <h2 id="update-title" class="text-base font-semibold">版本检查与热更新</h2>
+      <p id="update-status-text" class="help mt-2">正在检查…</p>
+      <pre id="update-notes-text" class="mt-3 max-h-40 overflow-auto rounded border border-line bg-paper p-3 text-2xs whitespace-pre-wrap"></pre>
+      <div class="mt-4 flex justify-end gap-2">
+        <button id="update-close" type="button" class="btn btn-ghost btn-sm">关闭</button>
+        <button id="update-install" type="button" class="btn btn-primary btn-sm hidden">一键热更新并重启</button>
+      </div>
+    </dialog>
+
     <script src="./cast.js"></script>
     <script src="./select.js"></script>
     <script src="./app.js"></script>

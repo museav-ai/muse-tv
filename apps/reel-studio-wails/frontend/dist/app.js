@@ -2434,6 +2434,9 @@
           if (fbStatus) fbStatus.textContent = '仅桌面端支持提交'
           return
         }
+        var submit = document.getElementById('fb-submit')
+        if (submit.disabled) return
+        submit.disabled = true
         if (fbStatus) fbStatus.textContent = '正在提交…'
         api.SubmitFeedback(
           document.getElementById('fb-kind').value,
@@ -2446,7 +2449,7 @@
           fbForm.reset()
         }).catch(function (err) {
           if (fbStatus) fbStatus.textContent = '提交失败：' + String(err)
-        })
+        }).finally(function () { submit.disabled = false })
       })
     }
 
@@ -2470,13 +2473,14 @@
           return
         }
         api.CheckUpdate().then(function (info) {
-          if (info && info.update_available) {
+          if (info.update_available) {
             if (upText) upText.textContent = '发现新版本 v' + info.latest + '（当前 v' + info.current + '）'
             if (upNotes) upNotes.textContent = info.notes || ''
             latestAssetUrl = info.asset_url || ''
             if (upInstall && latestAssetUrl) upInstall.classList.remove('hidden')
+            if (!latestAssetUrl && upText) upText.textContent += '，当前平台暂无可用安装包'
           } else {
-            if (upText) upText.textContent = '已是最新版本 v' + ((info && info.current) || '0.2.0')
+            if (upText) upText.textContent = '已是最新版本 v' + info.current
             if (upNotes) upNotes.textContent = (info && info.notes) || ''
           }
         }).catch(function (err) {

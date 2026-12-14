@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -16,10 +19,22 @@ import (
 )
 
 const (
-	museTVVersion  = "0.2.0"
 	museTVRepoAPI  = "https://api.github.com/repos/museav-ai/muse-tv/releases/latest"
 	museTVFeedback = "https://api.webkubor.online/v1/feedback/submit"
 )
+
+//go:embed wails.json
+var desktopConfig []byte
+
+var museTVVersion = func() string {
+	var cfg struct {
+		Info struct{ ProductVersion string }
+	}
+	if err := json.Unmarshal(desktopConfig, &cfg); err != nil || cfg.Info.ProductVersion == "" {
+		panic("wails.json 缺少桌面版本")
+	}
+	return cfg.Info.ProductVersion
+}()
 
 // SubmitFeedback 提交应用内问题反馈到 CS 统一反馈 API。
 func (a *App) SubmitFeedback(kind, title, body, contact string) (map[string]any, error) {
@@ -78,6 +93,16 @@ func compareSemver(a, b string) int {
 	return 0
 }
 
+var desktopTag = regexp.MustCompile(`^app-v([0-9]+[.][0-9]+[.][0-9]+)$`)
+
+func releaseVersion(tag string) (string, error) {
+	match := desktopTag.FindStringSubmatch(tag)
+	if match == nil {
+		return "", fmt.Errorf("无法识别桌面版本 %q", tag)
+	}
+	return match[1], nil
+}
+
 // CheckUpdate 检查 GitHub Releases 最新版本。
 func (a *App) CheckUpdate() (map[string]any, error) {
 	req, _ := http.NewRequest("GET", museTVRepoAPI, nil)
@@ -97,23 +122,23 @@ func (a *App) CheckUpdate() (map[string]any, error) {
 		HTMLURL string `json:"html_url"`
 		Body    string `json:"body"`
 		Assets  []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
+			Name   string `json:"name"`
+			Digest string `json:"digest"`
+			URL    string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
 		return nil, err
 	}
-	latest := strings.TrimPrefix(rel.TagName, "v")
-	assetURL := ""
+	latest, err := releaseVersion(rel.TagName)
+	if err != nil {
+		return nil, err
+	}
+	assetURL, digest := "", ""
+	filename := fmt.Sprintf("muse-tv-%s-%s-%s.zip", latest, runtime.GOOS, runtime.GOARCH)
 	for _, asset := range rel.Assets {
-		lower := strings.ToLower(asset.Name)
-		if runtime.GOOS == "darwin" && (strings.HasSuffix(lower, ".zip") || strings.HasSuffix(lower, ".dmg")) {
-			assetURL = asset.URL
-			break
-		}
-		if runtime.GOOS == "windows" && (strings.HasSuffix(lower, ".exe") || strings.HasSuffix(lower, ".msi")) {
-			assetURL = asset.URL
+		if runtime.GOOS == "darwin" && asset.Name == filename && asset.URL == "https://github.com/museav-ai/muse-tv/releases/download/"+rel.TagName+"/"+filename && strings.HasPrefix(asset.Digest, "sha256:") {
+			assetURL, digest = asset.URL, asset.Digest
 			break
 		}
 	}
@@ -123,6 +148,7 @@ func (a *App) CheckUpdate() (map[string]any, error) {
 		"update_available": compareSemver(museTVVersion, latest) < 0,
 		"release_url":      rel.HTMLURL,
 		"asset_url":        assetURL,
+		"asset_digest":     digest,
 		"notes":            rel.Body,
 	}, nil
 }
@@ -131,6 +157,13 @@ func (a *App) CheckUpdate() (map[string]any, error) {
 func (a *App) InstallUpdate(assetURL string) error {
 	if strings.TrimSpace(assetURL) == "" {
 		return fmt.Errorf("未找到当前平台安装包")
+	}
+	info, err := a.CheckUpdate()
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS != "darwin" || info["update_available"] != true || info["asset_url"] != assetURL {
+		return fmt.Errorf("安装包已变更，请重新检查更新")
 	}
 	cli := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := cli.Get(assetURL)
@@ -141,74 +174,65 @@ func (a *App) InstallUpdate(assetURL string) error {
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("下载更新返回 HTTP %d", resp.StatusCode)
 	}
-	ext := ".zip"
-	lower := strings.ToLower(assetURL)
-	if strings.Contains(lower, ".dmg") {
-		ext = ".dmg"
-	} else if strings.Contains(lower, ".exe") {
-		ext = ".exe"
-	} else if strings.Contains(lower, ".msi") {
-		ext = ".msi"
-	}
-	tmp, err := os.CreateTemp("", "musetv-update-*"+ext)
+	tmp, err := os.CreateTemp("", "musetv-update-*.zip")
 	if err != nil {
 		return err
 	}
 	tmpPath := tmp.Name()
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		tmp.Close()
+	defer os.Remove(tmpPath)
+	hash := sha256.New()
+	_, err = io.Copy(io.MultiWriter(tmp, hash), resp.Body)
+	closeErr := tmp.Close()
+	if err != nil {
 		return err
 	}
-	tmp.Close()
-
-	if runtime.GOOS != "darwin" {
-		if err := exec.Command("cmd", "/C", "start", "", tmpPath).Start(); err != nil {
-			return err
-		}
-		os.Exit(0)
-		return nil
+	if closeErr != nil {
+		return closeErr
+	}
+	if info["asset_digest"] != fmt.Sprintf("sha256:%x", hash.Sum(nil)) {
+		return fmt.Errorf("安装包校验失败，请重新检查更新")
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	idx := strings.Index(exe, ".app/")
-	if idx == -1 {
-		return exec.Command("open", tmpPath).Start()
+	currentApp := filepath.Dir(filepath.Dir(filepath.Dir(exe)))
+	if filepath.Base(currentApp) != "muse-tv.app" {
+		return fmt.Errorf("请从 muse-tv.app 内运行更新")
 	}
-	currentApp := exe[:idx+4]
-	stageDir, err := os.MkdirTemp("", "musetv-stage-*")
+	stageDir, err := os.MkdirTemp(filepath.Dir(currentApp), ".musetv-stage-*")
 	if err != nil {
 		return err
 	}
-	if ext == ".zip" {
-		if out, err := exec.Command("ditto", "-xk", tmpPath, stageDir).CombinedOutput(); err != nil {
-			return fmt.Errorf("解压失败: %v (%s)", err, string(out))
+	defer func() {
+		if stageDir != "" {
+			os.RemoveAll(stageDir)
 		}
-	} else if ext == ".dmg" {
-		mnt := filepath.Join(stageDir, "mnt")
-		_ = os.MkdirAll(mnt, 0755)
-		if out, err := exec.Command("hdiutil", "attach", tmpPath, "-nobrowse", "-quiet", "-mountpoint", mnt).CombinedOutput(); err != nil {
-			return fmt.Errorf("挂载失败: %v (%s)", err, string(out))
-		}
-		defer exec.Command("hdiutil", "detach", mnt, "-quiet").Run()
-		stageDir = mnt
+	}()
+	if out, err := exec.Command("ditto", "-xk", tmpPath, stageDir).CombinedOutput(); err != nil {
+		return fmt.Errorf("解压失败: %v (%s)", err, string(out))
 	}
-	matches, _ := filepath.Glob(filepath.Join(stageDir, "*.app"))
-	if len(matches) == 0 {
-		return fmt.Errorf("安装包内未找到 .app")
+	next := filepath.Join(stageDir, "muse-tv.app")
+	if err := exec.Command("codesign", "--verify", "--deep", "--strict", next).Run(); err != nil {
+		return fmt.Errorf("应用签名校验失败: %w", err)
 	}
-	backup := currentApp + ".bak"
-	_ = os.RemoveAll(backup)
+	backup := filepath.Join(stageDir, "previous.app")
 	if err := os.Rename(currentApp, backup); err != nil {
 		return fmt.Errorf("备份旧版本失败: %w", err)
 	}
-	if out, err := exec.Command("ditto", matches[0], currentApp).CombinedOutput(); err != nil {
-		_ = os.Rename(backup, currentApp)
-		return fmt.Errorf("写入新版本失败: %v (%s)", err, string(out))
+	if err := os.Rename(next, currentApp); err != nil {
+		if restore := os.Rename(backup, currentApp); restore != nil {
+			stageDir = ""
+			return fmt.Errorf("恢复失败，原应用保留在 %s: %w", backup, restore)
+		}
+		return fmt.Errorf("写入新版本失败: %w", err)
 	}
-	_ = os.RemoveAll(backup)
-	_ = exec.Command("open", "-n", currentApp).Start()
+	if err := exec.Command("open", "-n", currentApp).Run(); err != nil {
+		stageDir = ""
+		return fmt.Errorf("无法启动新版本，原应用保留在 %s: %w", backup, err)
+	}
+	os.RemoveAll(stageDir)
+	os.Remove(tmpPath)
 	os.Exit(0)
 	return nil
 }
