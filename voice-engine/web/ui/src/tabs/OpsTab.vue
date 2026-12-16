@@ -424,12 +424,18 @@ const refresh = () => { loadFast(); loadSlow(); loadLogs(); };
 
 let fastTimer = 0;
 let slowTimer = 0;
+const onVisible = () => { if (!document.hidden) refresh(); };
 onMounted(() => {
   refresh();
-  fastTimer = window.setInterval(loadFast, 15_000);
-  slowTimer = window.setInterval(loadSlow, 60_000);
+  fastTimer = window.setInterval(() => { if (!document.hidden) loadFast(); }, 15_000);
+  slowTimer = window.setInterval(() => { if (!document.hidden) loadSlow(); }, 60_000);
+  document.addEventListener('visibilitychange', onVisible);
 });
-onUnmounted(() => { clearInterval(fastTimer); clearInterval(slowTimer); });
+onUnmounted(() => {
+  clearInterval(fastTimer);
+  clearInterval(slowTimer);
+  document.removeEventListener('visibilitychange', onVisible);
+});
 </script>
 
 <style scoped>
