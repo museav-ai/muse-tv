@@ -1,0 +1,21 @@
+name: UI Visual Gate
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', '.github/workflows/ui-visual-gate.yml']
+  pull_request:
+    paths: ['docs/**', '.github/workflows/ui-visual-gate.yml']
+  workflow_dispatch:
+
+jobs:
+  ui-visual-gate:
+    uses: webkubor/app-ci/.github/workflows/ui-visual-gate.yml@v1.3.0
+    with:
+      package-manager: pnpm
+      pnpm-version: '10'
+      install-dir: .
+      start-command: python3 -m http.server 4173 --directory docs
+      url: http://127.0.0.1:4173
+      themes: dark,light
+      vlm: off
