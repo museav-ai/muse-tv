@@ -199,6 +199,37 @@ export const SETTING_SCHEMA = {
     default: true,
     hint: '把成品推到固定响度，不同片子放一起不会一轻一重',
   },
+
+  /* ── 输出（个人品牌水印层） ───────────────────────────── */
+
+  watermarkName: {
+    group: '输出',
+    label: '品牌名称水印',
+    type: 'text',
+    default: '',
+    hint: '如 WK · webkubor；留空则读取本机 config.json 默认水印',
+  },
+
+  watermarkText: {
+    group: '输出',
+    label: '品牌域名/副标水印',
+    type: 'text',
+    default: '',
+    hint: '如 webkubor.online；与原始素材解耦叠加，不污染原图',
+  },
+
+  watermarkPos: {
+    group: '输出',
+    label: '水印位置',
+    type: 'choice',
+    default: 'top-right',
+    options: [
+      { value: 'top-right', label: '右上角' },
+      { value: 'top-left', label: '左上角' },
+      { value: 'bottom-right', label: '右下角' },
+      { value: 'bottom-left', label: '左下角' },
+    ],
+  },
 }
 
 /**

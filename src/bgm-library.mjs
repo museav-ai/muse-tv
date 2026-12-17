@@ -1,84 +1,165 @@
 /**
- * 配乐库 —— 按别名取曲子，不写死路径。
+ * 配乐库与多源纯净配乐管线（本地曲库 / Suno 导入 / Google Lyria 4 生成 / 远端清单）。
  *
- * ## 库在哪：由你指定，本工具不自带
- *
- * muse·tv 不内置任何配乐（也不该 —— 音乐授权是使用者自己的事）。要用别名取曲子，
- * 先指一个清单，两种方式任选：
- *
- *   export REEL_BGM_MANIFEST=https://你的域名/music-manifest.json   # 远端
- *   export REEL_BGM_MANIFEST=~/music/manifest.json                  # 本地文件
- *
- * 或写进 `~/.reel-kit/config.json`（配一次长期生效）：
- *
- *   { "bgmManifest": "https://你的域名/music-manifest.json" }
- *
- * 没配置也完全能用 —— `--bgm ./某文件.mp3` 直接给路径，不经过这里。
- *
- * ## 清单长什么样
- *
- * ```json
- * {
- *   "cdn": "https://你的域名/",           // 可选：key 是相对路径时用它拼绝对地址
- *   "bgm": [
- *     {
- *       "alias": "轻快",                  // --bgm 用这个名字取
- *       "key": "bgm/upbeat.mp3",          // 相对 cdn，或直接写完整 URL / 本地绝对路径
- *       "duration": 113,
- *       "mood": ["轻快", "日常"],
- *       "license": "CC0 / 免署名可商用",   // 强烈建议填：见下
- *       "source": "曲子从哪来的"
- *     }
- *   ]
- * }
- * ```
- *
- * `license` 与 `source` 不是装饰。片子是要对外发的，「这首能不能商用、要不要署名」
- * 必须在出片那一刻看得见 —— 所以只要清单里填了，每次取用都会打印出来。
- * 等发出去了再翻记录找来源就晚了。
+ * 原材料干净性原则：
+ * - 所有入库或生成的配乐均以未经裁剪、未经压限的纯净音频保存在 `~/.muse-tv/bgm/`；
+ * - 循环补齐、交叉淡化与人声侧链避让只在最终合成或 `reel remix` 时非破坏性执行。
  */
-import { existsSync, mkdirSync, createWriteStream } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, createWriteStream } from 'node:fs'
 import { readFile, writeFile, unlink, rename } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve, basename } from 'node:path'
+import { isAbsolute, join, resolve, basename, extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { promisify } from 'node:util'
+import { primaryHomeDir, readLocalConfig } from './paths.mjs'
 
-const HOME_DIR = join(homedir(), '.reel-kit')
-const CACHE_DIR = join(HOME_DIR, 'bgm')
-const CONFIG_FILE = join(HOME_DIR, 'config.json')
-const MANIFEST_CACHE = join(CACHE_DIR, 'manifest.json')
-// 清单很小且不常变，缓存一天足够；过期只是重新拉一次，拉不到还会退回旧缓存
+const run = promisify(execFile)
+
+const HOME_DIR = () => primaryHomeDir()
+const CACHE_DIR = () => join(HOME_DIR(), 'bgm')
+const LOCAL_LIBRARY_FILE = () => join(CACHE_DIR(), 'local-library.json')
+const MANIFEST_CACHE = () => join(CACHE_DIR(), 'manifest.json')
 const MANIFEST_TTL_MS = 24 * 60 * 60 * 1000
 
-/** 展开 ~ 开头的路径 —— 环境变量里写 ~ 是很自然的事，shell 不总会帮你展开 */
 function expandHome(p) {
   return p.startsWith('~/') ? join(homedir(), p.slice(2)) : p
 }
 
-/** 配乐清单的位置：环境变量优先（CI / 临时切换），其次 ~/.reel-kit/config.json */
+async function probeAudioDuration(file) {
+  try {
+    const { stdout } = await run('ffprobe', ['-v', 'quiet', '-show_entries', 'format=duration', '-of', 'csv=p=0', file])
+    const d = parseFloat(String(stdout || '').trim())
+    return Number.isFinite(d) ? Math.round(d) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function readLocalLibrary() {
+  const file = LOCAL_LIBRARY_FILE()
+  if (!existsSync(file)) return []
+  try {
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    return Array.isArray(raw?.bgm) ? raw.bgm : []
+  } catch {
+    return []
+  }
+}
+
+async function writeLocalLibrary(items) {
+  const dir = CACHE_DIR()
+  mkdirSync(dir, { recursive: true })
+  await writeFile(LOCAL_LIBRARY_FILE(), `${JSON.stringify({ bgm: items }, null, 2)}\n`, 'utf8')
+}
+
+/**
+ * 将 Suno 生成曲目或任意本地纯净配乐归档进本地配乐库（保留纯净原轨副本）。
+ */
+export async function addLocalBgm({ alias, file, mood = [], license = '个人原创 / Suno 授权', source = 'Suno' }) {
+  if (!alias || !String(alias).trim()) throw new Error('添加配乐需要指定 --alias <别名>')
+  const src = resolve(expandHome(String(file || '')))
+  if (!existsSync(src)) throw new Error(`配乐文件不存在：${src}`)
+
+  const dir = CACHE_DIR()
+  mkdirSync(dir, { recursive: true })
+  const ext = extname(src) || '.mp3'
+  const safeAlias = String(alias).trim()
+  const digest = createHash('sha1').update(`${safeAlias}:${src}:${Date.now()}`).digest('hex').slice(0, 8)
+  const stored = join(dir, `local-${digest}${ext}`)
+  copyFileSync(src, stored)
+
+  const duration = await probeAudioDuration(stored)
+  const items = (await readLocalLibrary()).filter(x => x.alias !== safeAlias)
+  const entry = {
+    alias: safeAlias,
+    key: stored,
+    duration,
+    mood: Array.isArray(mood) ? mood : String(mood || '').split(/[,/、\s]+/).filter(Boolean),
+    license: String(license || '').trim(),
+    source: String(source || '本地曲库').trim(),
+  }
+  items.push(entry)
+  await writeLocalLibrary(items)
+  return { ...entry, file: stored }
+}
+
+/**
+ * 使用 Google 最新音乐模型 `lyria-4` 生成纯净背景配乐并缓存进本地配乐库。
+ */
+export async function generateGeminiBgm({ prompt, alias, model }) {
+  const cleanPrompt = String(prompt || '').trim()
+  if (!cleanPrompt) throw new Error('生成配乐需要提供音乐风格描述 prompt')
+
+  const cfg = readLocalConfig()
+  const bin = process.env.GEMINI_API_BIN || 'gemini-api'
+  const selectedModel = model || process.env.REEL_GEMINI_MUSIC_MODEL || cfg.geminiMusicModel || 'lyria-4'
+  const dir = CACHE_DIR()
+  mkdirSync(dir, { recursive: true })
+
+  const hash = createHash('sha1').update(`${selectedModel}:${cleanPrompt}`).digest('hex').slice(0, 10)
+  const outMp3 = join(dir, `lyria-${hash}.mp3`)
+
+  if (!existsSync(outMp3)) {
+    const cliArgs = ['music', cleanPrompt, '-m', selectedModel, '--out', outMp3]
+    const baseEnv = { ...process.env }
+    if (!baseEnv.GEMINI_API_KEY && cfg.geminiApiKey) {
+      baseEnv.GEMINI_API_KEY = String(cfg.geminiApiKey).trim()
+    }
+    try {
+      await run(bin, cliArgs, { env: baseEnv, maxBuffer: 16 * 1024 * 1024 })
+    } catch (firstErr) {
+      const msg = `${firstErr.stderr || ''} ${firstErr.message || ''}`
+      if (process.env.GEMINI_API_KEY && /API_KEY_INVALID|auth|401|403|exit code 3/i.test(msg)) {
+        const cleanEnv = { ...process.env }
+        delete cleanEnv.GEMINI_API_KEY
+        await run(bin, cliArgs, { env: cleanEnv, maxBuffer: 16 * 1024 * 1024 })
+      } else {
+        throw new Error(`Google Lyria 配乐生成失败：${String(firstErr.stderr || firstErr.message || '').trim()}`)
+      }
+    }
+  }
+
+  if (!existsSync(outMp3)) throw new Error(`Lyria 配乐未产出文件：${outMp3}`)
+  const duration = await probeAudioDuration(outMp3)
+
+  if (alias && String(alias).trim()) {
+    const safeAlias = String(alias).trim()
+    const items = (await readLocalLibrary()).filter(x => x.alias !== safeAlias)
+    items.push({
+      alias: safeAlias,
+      key: outMp3,
+      duration,
+      mood: ['AI生成', 'Lyria'],
+      license: 'Google Gemini Lyria 生成配乐',
+      source: selectedModel,
+    })
+    await writeLocalLibrary(items)
+  }
+
+  return { file: outMp3, alias: alias || `lyria-${hash}`, duration, license: 'Google Gemini Lyria 生成配乐', source: selectedModel }
+}
+
 async function manifestLocation() {
   if (process.env.REEL_BGM_MANIFEST) return expandHome(process.env.REEL_BGM_MANIFEST.trim())
-  try {
-    const cfg = JSON.parse(await readFile(CONFIG_FILE, 'utf8'))
-    if (cfg.bgmManifest) return expandHome(String(cfg.bgmManifest).trim())
-  } catch { /* 没有配置文件是正常情况 */ }
+  const cfg = readLocalConfig()
+  if (cfg.bgmManifest) return expandHome(String(cfg.bgmManifest).trim())
   return null
 }
 
 const NOT_CONFIGURED =
-  '没有配置配乐库，所以用不了别名。两个办法：\n' +
-  '  1. 直接给文件路径： --bgm ./某文件.mp3\n' +
-  '  2. 指一个清单：     export REEL_BGM_MANIFEST=<清单 URL 或本地 json 路径>\n' +
-  '     或写进 ~/.reel-kit/config.json： { "bgmManifest": "..." }\n' +
-  '     清单格式见 src/bgm-library.mjs 顶部注释'
+  '还没有配置配乐库。三种方式任选：\n' +
+  '  1. 导入 Suno 或本地曲目： reel bgm add --alias 科技晶感 --file ./suno.mp3 --source Suno\n' +
+  '  2. 用 Google Lyria 生成： reel bgm generate --alias 科技感 --prompt "Minimalist crystalline ambient tech electronic, 96 BPM, no vocals"\n' +
+  '     或在出片时直传：       --bgm "gemini:Minimalist ambient tech electronic, no vocals"\n' +
+  '  3. 直接传文件路径或配清单：--bgm ./某文件.mp3 或在 ~/.muse-tv/config.json 配置 bgmManifest'
 
 async function loadManifest() {
   const loc = await manifestLocation()
   if (!loc) return null
 
-  // 本地清单：直接读，不缓存（改完立刻生效，调清单时省事）
   if (!/^https?:\/\//.test(loc)) {
     const path = isAbsolute(loc) ? loc : resolve(loc)
     try {
@@ -88,15 +169,16 @@ async function loadManifest() {
     }
   }
 
-  mkdirSync(CACHE_DIR, { recursive: true })
+  const cacheDir = CACHE_DIR()
+  const cacheFile = MANIFEST_CACHE()
+  mkdirSync(cacheDir, { recursive: true })
   let cached = null
-  if (existsSync(MANIFEST_CACHE)) {
+  if (existsSync(cacheFile)) {
     try {
-      const raw = JSON.parse(await readFile(MANIFEST_CACHE, 'utf8'))
+      const raw = JSON.parse(await readFile(cacheFile, 'utf8'))
       cached = raw
-      // 换了清单地址就别用旧缓存，否则改了 REEL_BGM_MANIFEST 却还是老曲子
       if (raw.__source === loc && Date.now() - (raw.__fetchedAt || 0) < MANIFEST_TTL_MS) return raw
-    } catch { /* 缓存坏了就当没有 */ }
+    } catch { /* 缓存失效忽略 */ }
   }
 
   try {
@@ -105,36 +187,36 @@ async function loadManifest() {
     const data = await resp.json()
     data.__fetchedAt = Date.now()
     data.__source = loc
-    await writeFile(MANIFEST_CACHE, JSON.stringify(data), 'utf8')
+    await writeFile(cacheFile, JSON.stringify(data), 'utf8')
     return data
   } catch (e) {
-    // 拉不到就用旧缓存：离线时不该让整次出片失败
     if (cached?.__source === loc) return cached
     throw new Error(`取配乐清单失败（${e.message}）。可以直接给本地文件路径：--bgm ./xxx.mp3`)
   }
 }
 
-/**
- * 是否配置了配乐库。
- *
- * 和「库里有没有曲子」是两回事：没配置是「还没接库」，配了但拉不到是「接了、暂时不通」。
- * 界面上必须分开说 —— 把不通说成没配，用户会去反复检查根本没配的东西。
- */
 export async function bgmConfigured() {
-  return Boolean(await manifestLocation())
+  const local = await readLocalLibrary()
+  return local.length > 0 || Boolean(await manifestLocation())
 }
 
-/**
- * 列出可用配乐，给 `reel bgm` 与工作台用。没配置清单时返回 null（不是空数组 —— 两种情况要分开提示）
- *
- * 只取清单里的 `bgm`（配乐素材库）。清单里的 `tracks` 是作者自己的对外作品，
- * 授权与用途和配乐完全不同（清单自己也写了「刻意分开」），不该混进 BGM 列表 ——
- * 混进来之后列表里那条「原创曲库 · 对外发布需署名」就没人真的会去遵守。
- */
 export async function listBgm() {
+  const local = (await readLocalLibrary()).filter(b => existsSync(expandHome(String(b.key || '')))).map(b => ({
+    kind: 'bgm',
+    alias: b.alias,
+    key: b.key,
+    duration: b.duration,
+    mood: b.mood || [],
+    license: b.license || '',
+    source: b.source || '本地曲库',
+    usedBy: b.usedBy || [],
+  }))
+
   const m = await loadManifest()
-  if (!m) return null
-  const items = (m.bgm || []).map((b) => ({
+  if (!m && !local.length) return null
+  if (!m) return local
+
+  const remoteItems = (m.bgm || []).map((b) => ({
     kind: 'bgm',
     alias: b.alias,
     key: b.key,
@@ -144,8 +226,7 @@ export async function listBgm() {
     source: b.source || '',
     usedBy: b.usedBy || [],
   }))
-  // 清单里的条目可能已经失效（对象被删了但清单没更新）——探一下，取不到的不列
-  const probed = await Promise.all(items.map(async item => {
+  const probed = await Promise.all(remoteItems.map(async item => {
     try {
       const url = trackUrl(m, item)
       if (!/^https?:\/\//.test(url)) return existsSync(url) ? item : null
@@ -153,90 +234,83 @@ export async function listBgm() {
       return resp.ok ? item : null
     } catch { return null }
   }))
-  return probed.filter(Boolean)
+  const localAliases = new Set(local.map(x => x.alias))
+  return [...local, ...probed.filter(x => x && !localAliases.has(x.alias))]
 }
 
-/** 清单里一条记录 → 可下载的绝对地址（或本地路径） */
 function trackUrl(manifest, hit) {
   const key = String(hit.key || '')
   if (/^https?:\/\//.test(key)) return key
   if (isAbsolute(key) || key.startsWith('~/')) return expandHome(key)
-  const base = String(manifest.cdn || '').replace(/\/+$/, '')
+  const base = String(manifest?.cdn || '').replace(/\/+$/, '')
   if (!base) throw new Error(`清单里「${hit.alias}」的 key 是相对路径，但清单没有 cdn 字段`)
   return `${base}/${key.split('/').map(encodeURIComponent).join('/')}`
 }
 
-/**
- * 把 `--bgm` 的值解析成本地文件路径。
- *
- * 是本地已存在的文件就原样返回；否则按 alias 去清单里找，命中就下载到
- * ~/.reel-kit/bgm/ 缓存（同一首只下一次）。
- *
- * 返回值是**文件路径字符串** —— 这是对外公开的 API（src/index.mjs 导出），
- * 形状不能随便改；要连授权一起拿，用 resolveBgmEntry。
- */
 export async function resolveBgm(input) {
   const entry = await resolveBgmEntry(input, { allowLocalPath: true })
   return entry?.file
 }
 
-/**
- * 同 resolveBgm，但返回 { file, alias, license, source }。
- *
- * allowLocalPath：是否接受「本地已存在的路径」。
- * CLI 传 --bgm ./x.mp3 是合理用法，默认开；
- * 走 HTTP 接口的调用方默认关 —— 否则接口等于一个任意文件读取器。
- *
- * exact：只接受清单里的精确别名。
- * 模糊匹配（alias.includes）会让「」「x」「./」这类碎片命中随便一条曲子，
- * 走 HTTP 时必须关掉。
- */
 export async function resolveBgmEntry(input, { allowLocalPath = false, exact = false } = {}) {
   if (!input) return undefined
-  const asPath = expandHome(input)
+  const rawInput = String(input).trim()
+
+  if (allowLocalPath && /^(gemini|lyria):/i.test(rawInput)) {
+    const prompt = rawInput.replace(/^(gemini|lyria):/i, '').trim()
+    return generateGeminiBgm({ prompt })
+  }
+
+  const asPath = expandHome(rawInput)
   if (allowLocalPath && existsSync(asPath)) {
     return { file: asPath, alias: basename(asPath), license: '', source: '本地文件' }
   }
 
+  const localItems = await readLocalLibrary()
+  const localHit = exact
+    ? localItems.find(b => b.alias === rawInput)
+    : localItems.find(b => b.alias === rawInput) || localItems.find(b => b.alias?.includes(rawInput))
+  if (localHit && existsSync(expandHome(String(localHit.key || '')))) {
+    const f = expandHome(String(localHit.key))
+    announce(localHit)
+    return { file: f, alias: localHit.alias, key: localHit.key || '', license: localHit.license || '', licenseUrl: '', source: localHit.source || '本地曲库', sourceUrl: '' }
+  }
+
   const m = await loadManifest()
-  if (!m) throw new Error(`配乐「${input}」既不是本地文件，也无法按别名查找。\n${NOT_CONFIGURED}`)
+  if (!m) throw new Error(`配乐「${rawInput}」既不是本地文件，也无法按别名查找。\n${NOT_CONFIGURED}`)
 
   const list = m.bgm || []
   const hit = exact
-    ? list.find((b) => b.alias === input)
-    : list.find((b) => b.alias === input)
-      || list.find((b) => b.alias?.includes(input))
-      || list.find((b) => b.key?.includes(input))
+    ? list.find((b) => b.alias === rawInput)
+    : list.find((b) => b.alias === rawInput)
+      || list.find((b) => b.alias?.includes(rawInput))
+      || list.find((b) => b.key?.includes(rawInput))
 
   if (!hit) {
-    // 精确模式：调用方自己决定怎么措辞（HTTP 接口要说「库里没有这一首」）
     if (exact) return undefined
-    const names = list.map((b) => b.alias).filter(Boolean).join('、') || '（清单里还没有配乐）'
+    const allNames = [...localItems.map(b => b.alias), ...list.map(b => b.alias)].filter(Boolean)
+    const names = [...new Set(allNames)].join('、') || '（配乐库为空）'
     throw new Error(
-      `找不到配乐「${input}」。\n` +
+      `找不到配乐「${rawInput}」。\n` +
       `可用别名：${names}\n` +
-      `也可以直接给本地文件路径：--bgm ./xxx.mp3`,
+      `也可以直接给本地文件路径（如 Suno 导出音频）：--bgm ./xxx.mp3，或 --bgm "gemini:<音乐描述>"`,
     )
   }
 
   const url = trackUrl(m, hit)
-  // 清单里直接指本地文件的情况，不必下载也不必缓存
   if (!/^https?:\/\//.test(url)) {
     if (!existsSync(url)) throw new Error(`清单里「${hit.alias}」指向的文件不存在：${url}`)
     announce(hit)
     return { file: url, alias: hit.alias, key: hit.key || '', license: hit.license || '', licenseUrl: hit.licenseUrl || '', source: hit.source || '', sourceUrl: '' }
   }
 
-  mkdirSync(CACHE_DIR, { recursive: true })
-  // 缓存文件名带上 URL 指纹：只取 basename 会让不同目录下的同名文件互相覆盖。
-  // basename 要去掉 query/hash —— 否则 ?v=2 这种参数会进文件名，缓存每次都命中不了。
-  const local = join(CACHE_DIR, `${cacheStamp(url)}-${cacheName(url)}`)
+  const cacheDir = CACHE_DIR()
+  mkdirSync(cacheDir, { recursive: true })
+  const local = join(cacheDir, `${cacheStamp(url)}-${cacheName(url)}`)
   if (!existsSync(local)) {
-    process.stderr.write(`[reel] 下载配乐「${hit.alias}」…`)
+    process.stderr.write(`[muse-tv] 下载配乐「${hit.alias}」…`)
     const resp = await fetch(url, { signal: AbortSignal.timeout(120000) })
     if (!resp.ok) throw new Error(`下载配乐失败 HTTP ${resp.status}: ${url}`)
-    // 写临时文件再改名：中途断了不会留下半个 mp3 被当成缓存命中
-    // 临时名带随机数：并发的两次取用不会抢同一个 .part
     const tmp = `${local}.${randomUUID()}.part`
     try {
       await pipeline(Readable.fromWeb(resp.body), createWriteStream(tmp))
@@ -251,21 +325,18 @@ export async function resolveBgmEntry(input, { allowLocalPath = false, exact = f
   return { file: local, alias: hit.alias, key: hit.key || '', license: hit.license || '', licenseUrl: hit.licenseUrl || '', source: hit.source || '', sourceUrl: url }
 }
 
-/** URL 的短指纹，用于区分同名不同源的缓存文件 */
 function cacheStamp(url) {
   return createHash('sha1').update(url).digest('hex').slice(0, 10)
 }
 
-/** 缓存文件名用的最后一段：去掉 query 与 hash，只留文件名本身 */
 function cacheName(url) {
   const withoutQuery = url.split(/[?#]/)[0]
   const name = withoutQuery.split('/').pop() || 'track'
   try { return decodeURIComponent(name).replace(/[^\w.@+-]+/g, '_') } catch { return 'track' }
 }
 
-/** 授权**每次**都打印，不只首次下载时 —— 人恰恰是在反复出片时忘掉授权的 */
 function announce(hit) {
-  if (hit.license) process.stderr.write(`[reel] 配乐「${hit.alias}」授权：${hit.license}\n`)
+  if (hit.license) process.stderr.write(`[muse-tv] 配乐「${hit.alias}」授权：${hit.license}\n`)
 }
 
 export { NOT_CONFIGURED }

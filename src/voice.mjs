@@ -1,54 +1,36 @@
 /**
- * 逐句配音 —— 把 caps 的每一行合成为独立 wav，用于「念白驱动镜头时长」。
+ * 逐句配音与全片音色一致性引擎。
  *
- * 为什么每句一个文件而不是整段合成：镜头时长要按**这一句**的念白长度定。
- * 整段合成后再切分，得做静音检测切点，既不准又脆；分句合成天然对齐。
- *
- * 两个后端：
- *   voxcraft（默认）—— 本地 Qwen3-TTS（Base-1.7B，4.2GB 权重）。**一次性成本，
- *                      之后每句合成都不花钱**；且支持声音克隆与音色设计，
- *                      IP 专属嗓音只能靠它。自研开源项目，用自己的东西。
- *   minimax         —— MiniMax 云端 TTS，无需本地模型、秒级出声，按量计费。
- *                      只做文字配音（音色用 voice_id），不支持克隆与音色设计。
- *
- * 默认选 voxcraft 是**成本决定的**：批量流水线一支片子几十句，
- * API 调用会持续累积，而本地推理是一次性投入。
+ * 核心原则：
+ * 1) 音色锁定：无论用户是否显式传 `--voice`，启动时通过 `resolveLockedVoice`
+ *    从音色库一次性锁定唯一确定的 `voiceId`，绝不让上游随机漂移音色。
+ * 2) 生成式语音单轨连续合成：对于 `gemini`（`gemini-3.8-flash-tts`）这类自回归生成式语音模型，
+ *    逐句独立请求会导致每句采样不同的声学隐状态（基频 F0 与明亮度跳变）。
+ *    因此采用「整篇文稿单次连续合成 + 自然静音谷动态规划无损切分」，同时保留完整的纯净干声母带。
  */
 
 import { execFile } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { homedir } from 'node:os'
 import { locateVoxcraft, voxcraftHint } from './voxcraft-locate.mjs'
 import { ensureServer, stopServer, synthesizeViaServer } from './voxcraft-server.mjs'
+import { readLocalConfig } from './paths.mjs'
+import {
+  SUPPORTED_VOICE_ENGINES,
+  resolveLockedVoice,
+  normalizeSpokenLine,
+} from './voice-library.mjs'
 
 const run = promisify(execFile)
 
-/**
- * 读 ~/.reel-kit/config.json。
- *
- * 桌面版从 Finder 启动时没有终端环境变量，用户没法自己 export MINIMAX_API_KEY，
- * 所以密钥要能落在配置文件里（该文件权限 0600）。
- */
 function readReelConfig() {
-  try {
-    return JSON.parse(readFileSync(join(homedir(), '.reel-kit', 'config.json'), 'utf8'))
-  } catch {
-    return {}
-  }
+  return readLocalConfig()
 }
 
-/**
- * 云端配音：MiniMax TTS。
- *
- * 原来这里挂的是 `museav speak` —— 中台**没有这个命令**（3.16.0 的 CLI 里不存在），
- * 调下去必然 unknown command。所谓「MiMo API 兜底」从来没能跑通。
- * 现在换成实测能出声的 MiniMax TTS，并把「不支持的能力」明说。
- */
 async function speakViaMinimax({ text, out, voice }) {
   const key = process.env.MINIMAX_API_KEY || readReelConfig().minimaxApiKey || ''
-  if (!key) throw new Error('未配置 MINIMAX_API_KEY（用密钥工具注入，或写进 ~/.reel-kit/config.json 的 minimaxApiKey）')
+  if (!key) throw new Error('未配置 MINIMAX_API_KEY（用密钥工具注入，或写进 ~/.muse-tv/config.json 的 minimaxApiKey）')
   if (!voice) throw new Error('MiniMax TTS 需要 --voice <音色 ID>，例如 male-qn-qingse')
   const response = await fetch('https://api.minimaxi.com/v1/t2a_v2', {
     method: 'POST',
@@ -64,13 +46,11 @@ async function speakViaMinimax({ text, out, voice }) {
   })
   const result = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(`MiniMax HTTP ${response.status}${result.base_resp?.status_msg ? `：${result.base_resp.status_msg}` : ''}`)
-  // 成功回执里也带 base_resp，status_code 为 0 才算成功 —— 有 base_resp 不等于失败
   if (result.base_resp?.status_code) throw new Error(`MiniMax 拒绝请求（${result.base_resp.status_code}）：${result.base_resp.status_msg || '请核对权限或额度'}`)
   const hex = result.data?.audio
   if (!hex) throw new Error('MiniMax 未返回音频数据')
   const tmp = out.replace(/\.wav$/, '.mp3')
   writeFileSync(tmp, Buffer.from(hex, 'hex'))
-  // 流水线后面统一按 wav 处理（拼接、混音），所以这里转一次
   try {
     await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', tmp, '-ar', '24000', '-ac', '1', out])
   } finally { rmSync(tmp, { force: true }) }
@@ -78,30 +58,6 @@ async function speakViaMinimax({ text, out, voice }) {
   return out
 }
 
-/**
- * 取小米 MiMo 密钥。
- *
- * 三档来源，按优先级：
- *   1. 环境变量 MIMO_API_KEY —— CI / 手动 export 走这条。
- *   2. ~/.reel-kit/config.json 的 mimoApiKey —— 桌面版从 Finder 启动时没有终端环境变量，
- *      用户没法自己 export，所以密钥要能落在配置文件里（该文件权限 0600）。
- *   3. kyvault 的 secret://mimo/api-key —— 本机凭据真源，最后一档兜底。
- *
- * 为什么第 3 档要用子进程而不是 SDK：muse·tv 是零依赖工具（package.json 只依赖
- * playwright-core），引 kyvault SDK 等于给发布包加一条原生依赖链。kyvault 的 CLI
- * 契约是「stdout 是明文，stderr 给人看」，子进程读 stdout 就够。
- *
- * 注意桌面版从 Finder 启动时 PATH 很干净（没有 ~/.local/bin），所以 kyvault 要用
- * 绝对路径兜底，不能只写命令名。
- *
- * 来源顺序（先到先得）：
- *   1. 环境变量 MIMO_API_KEY
- *   2. ~/.reel-kit/config.json 的 mimoApiKey
- *   3. kyvault 的 secret://mimo/api-key
- *
- * 为什么要有第 3 档：桌面版从 Finder 启动时没有终端环境变量，用户没法
- * 自己 export；kyvault 是本机的凭据真源，让「装了就能出声」成立。
- */
 async function resolveMimoKey() {
   const fromEnv = process.env.MIMO_API_KEY
   if (fromEnv) return fromEnv.trim()
@@ -111,31 +67,13 @@ async function resolveMimoKey() {
     const { stdout } = await run('ky', ['get', 'secret://mimo/api-key'])
     const v = String(stdout || '').trim()
     if (v && !v.includes('secret://')) return v
-  } catch { /* 没装 ky 或没有这条凭据 —— 下面统一按「没配」处理 */ }
+  } catch { /* 未配置 kyvault 跳过 */ }
   return ''
 }
 
-/**
- * 云端配音：小米 MiMo TTS（Token Plan 限时免费）。
- *
- * 为什么单独接一个免费后端：批量流水线一条片子几十句，按量计费的 API 会持续累积；
- * MiMo 的 TTS 在 Token Plan 里是免费的，音色质量够用。
- *
- * ## 三个必须记住的点（都踩过）
- *
- * 1. **域名要用 Token Plan 专用的** `token-plan-cn.xiaomimimo.com`。
- *    通用域名 `api.xiaomimimo.com` 对 Token Plan 的 key 一律 401。
- *
- * 2. **端点是 `/v1/chat/completions` 而不是 `/v1/audio/speech`** —— MiMo 的音频要走
- *    对话接口：在 messages 里放一条 role=assistant 的消息当待合成文本，
- *    再用 audio 字段指定输出格式。打 `/v1/audio/speech` 得到 404。
- *
- * 3. **认证用 `api-key` 请求头**。只带 `Authorization: Bearer` 的话，
- *    对话模型能通、TTS 模型会 401 —— 两条路走的是不同的鉴权分支。
- */
 async function speakViaMimo({ text, out, voice }) {
   const key = await resolveMimoKey()
-  if (!key) throw new Error('未配置小米 MiMo 密钥（MIMO_API_KEY / ~/.reel-kit/config.json 的 mimoApiKey / kyvault 的 secret://mimo/api-key 三处都没有）')
+  if (!key) throw new Error('未配置小米 MiMo 密钥（MIMO_API_KEY / ~/.muse-tv/config.json 的 mimoApiKey / kyvault 的 secret://mimo/api-key）')
   const base = process.env.MIMO_BASE_URL || 'https://token-plan-cn.xiaomimimo.com/v1'
   const response = await fetch(`${base}/chat/completions`, {
     method: 'POST',
@@ -146,9 +84,7 @@ async function speakViaMimo({ text, out, voice }) {
     },
     body: JSON.stringify({
       model: process.env.REEL_MIMO_TTS_MODEL || 'mimo-v2.5-tts',
-      messages: [
-        { role: 'assistant', content: text },
-      ],
+      messages: [{ role: 'assistant', content: text }],
       audio: { format: 'mp3', voice: voice || process.env.REEL_MIMO_TTS_VOICE || 'mimo_default' },
     }),
     signal: AbortSignal.timeout(120000),
@@ -158,12 +94,10 @@ async function speakViaMimo({ text, out, voice }) {
     const msg = result?.error?.message || result?.message || ''
     throw new Error(`MiMo HTTP ${response.status}${msg ? `：${msg}` : ''}`)
   }
-  const audio = result?.choices?.[0]?.message?.audio
-  const b64 = audio?.data
+  const b64 = result?.choices?.[0]?.message?.audio?.data
   if (!b64) throw new Error('MiMo 未返回音频数据')
   const tmp = out.replace(/\.wav$/, '.mp3')
   writeFileSync(tmp, Buffer.from(b64, 'base64'))
-  // 流水线后面统一按 wav 处理（拼接、混音），所以这里转一次
   try {
     await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', tmp, '-ar', '24000', '-ac', '1', out])
   } finally { rmSync(tmp, { force: true }) }
@@ -181,28 +115,202 @@ export async function probeDuration(file) {
 }
 
 /**
- * 把一句配音按字幕段字数切分成 N 段 wav。
- * 用于 caption-progressive 模式:长句不重读,但每段字幕对应 atrim 切出的
- * 配音片段,听感对齐、不"断音"(每段是原 wav 的连续片段,不是重新合成)。
- *
- * 切分时间按字数比例估算,切完再 probe 实际时长。ffmpeg `-c copy` 切 wav
- * 是按 sample 对齐,精度 < 50ms,对短视频可忽略。
- *
- * @param {string}   voiceFile     原始 wav
- * @param {number[]} segmentChars  每段的字符数(用 [...str].length 算中文友好)
- * @param {string}   outDir        输出目录
- * @returns {Promise<Array<{file:string, duration:number}>>}
+ * 探测单轨连续配音中的所有自然停顿静音区间 `[{ start, end, mid, dur }]`。
  */
+export async function detectSilenceValleys(wavFile, { noiseDb = -34, minSilence = 0.16 } = {}) {
+  let stderr = ''
+  try {
+    const res = await run('ffmpeg', [
+      '-i', wavFile,
+      '-af', `silencedetect=noise=${noiseDb}dB:d=${minSilence}`,
+      '-f', 'null', '-',
+    ], { maxBuffer: 16 * 1024 * 1024 })
+    stderr = String(res.stderr || '')
+  } catch (e) {
+    stderr = String(e.stderr || '')
+  }
+  const valleys = []
+  let curStart = null
+  for (const line of stderr.split('\n')) {
+    const mStart = line.match(/silence_start:\s*([0-9.]+)/)
+    if (mStart) {
+      curStart = parseFloat(mStart[1])
+      continue
+    }
+    const mEnd = line.match(/silence_end:\s*([0-9.]+)/)
+    if (mEnd && curStart !== null) {
+      const end = parseFloat(mEnd[1])
+      if (end > curStart) {
+        valleys.push({ start: curStart, end, mid: (curStart + end) / 2, dur: end - curStart })
+      }
+      curStart = null
+    }
+  }
+  return valleys
+}
+
+/**
+ * 用动态规划从自然静音谷中选出最贴合各句字数比例的 `N-1` 个无损切点。
+ * 偏好较长的句间自然呼吸停顿，绝不在字词发音中间硬切。
+ */
+export function selectOptimalCutPoints(valleys, totalDuration, segmentChars) {
+  const n = segmentChars.length
+  if (n <= 1) return []
+  const totalChars = segmentChars.reduce((a, b) => a + b, 0) || 1
+  const targets = []
+  let acc = 0
+  for (let i = 0; i < n - 1; i++) {
+    acc += segmentChars[i]
+    targets.push((acc / totalChars) * totalDuration)
+  }
+
+  const candidates = valleys.filter(v => v.mid > 0.35 && v.mid < totalDuration - 0.35)
+  const k = targets.length
+  if (candidates.length < k) return null
+
+  const m = candidates.length
+  const dp = Array.from({ length: k }, () => Array(m).fill(Infinity))
+  const parent = Array.from({ length: k }, () => Array(m).fill(-1))
+
+  const scoreCandidate = (tIdx, cIdx) => {
+    const dist = Math.abs(candidates[cIdx].mid - targets[tIdx])
+    const pauseBonus = Math.min(candidates[cIdx].dur, 1.0) * 0.45
+    return dist * dist - pauseBonus
+  }
+
+  for (let j = 0; j <= m - k; j++) {
+    dp[0][j] = scoreCandidate(0, j)
+  }
+  for (let i = 1; i < k; i++) {
+    for (let j = i; j <= m - (k - i); j++) {
+      for (let prev = i - 1; prev < j; prev++) {
+        if (candidates[j].mid - candidates[prev].mid < 0.6) continue
+        const cost = dp[i - 1][prev] + scoreCandidate(i, j)
+        if (cost < dp[i][j]) {
+          dp[i][j] = cost
+          parent[i][j] = prev
+        }
+      }
+    }
+  }
+
+  let bestLast = -1
+  let bestCost = Infinity
+  for (let j = k - 1; j < m; j++) {
+    if (dp[k - 1][j] < bestCost) {
+      bestCost = dp[k - 1][j]
+      bestLast = j
+    }
+  }
+  if (bestLast === -1 || !Number.isFinite(bestCost)) return null
+
+  const chosen = []
+  let cur = bestLast
+  for (let i = k - 1; i >= 0; i--) {
+    chosen.unshift(candidates[cur].mid)
+    cur = parent[i][cur]
+  }
+  return chosen
+}
+
+/**
+ * Google Gemini `gemini-3.8-flash-tts` 单次连续一致性合成。
+ *
+ * 解决两个真实踩坑：
+ * 1) 逐句独立请求会导致每句声线音高随机跳变 → 整篇台词合并为单次连续请求，再按静音谷无损切分；
+ * 2) 终端残留失效 `GEMINI_API_KEY` 会覆盖系统钥匙串里的有效配额密钥 → 若首次报鉴权错误且存在环境变量，
+ *    自动剥离失效环境变量走系统钥匙串重试一次。
+ */
+async function synthesizeViaGeminiConsistent({ captions, outDir, lockedVoice, language = 'zh-CN', onProgress }) {
+  const cfg = readReelConfig()
+  const bin = process.env.GEMINI_API_BIN || 'gemini-api'
+  const model = process.env.REEL_GEMINI_TTS_MODEL || cfg.geminiTtsModel || 'gemini-3.8-flash-tts'
+  const masterWav = join(outDir, 'voice_master_dry.wav')
+  const scriptFile = join(outDir, 'spoken_script.txt')
+
+  const spokenParagraphs = captions.map(line => normalizeSpokenLine(line))
+  writeFileSync(scriptFile, `${spokenParagraphs.join('\n\n')}\n`, 'utf8')
+
+  onProgress?.(1, captions.length, 0, { pending: true, log: `Gemini 单轨连续合成（锁定音色 ${lockedVoice} · ${model}）` })
+
+  const cliArgs = ['tts', '-f', scriptFile, '-m', model, '--voice', lockedVoice, '--language', language, '--out', masterWav]
+  const baseEnv = { ...process.env }
+  if (!baseEnv.GEMINI_API_KEY && cfg.geminiApiKey) {
+    baseEnv.GEMINI_API_KEY = String(cfg.geminiApiKey).trim()
+  }
+
+  try {
+    await run(bin, cliArgs, { env: baseEnv, maxBuffer: 16 * 1024 * 1024 })
+  } catch (firstErr) {
+    const msg = `${firstErr.stderr || ''} ${firstErr.message || ''}`
+    if (process.env.GEMINI_API_KEY && /API_KEY_INVALID|auth|401|403|exit code 3/i.test(msg)) {
+      const cleanEnv = { ...process.env }
+      delete cleanEnv.GEMINI_API_KEY
+      await run(bin, cliArgs, { env: cleanEnv, maxBuffer: 16 * 1024 * 1024 })
+    } else {
+      throw new Error(`Gemini TTS 合成失败：${String(firstErr.stderr || firstErr.message || '').trim()}`)
+    }
+  }
+
+  if (!existsSync(masterWav)) {
+    throw new Error(`Gemini TTS 未产出音频文件：${masterWav}`)
+  }
+
+  if (captions.length === 1) {
+    const out = join(outDir, 'voice_0000.wav')
+    copyFileSync(masterWav, out)
+    const duration = await probeDuration(out)
+    onProgress?.(1, 1, duration)
+    const single = [{ file: out, duration }]
+    single.masterVoiceDry = masterWav
+    single.lockedVoice = lockedVoice
+    return single
+  }
+
+  const total = await probeDuration(masterWav)
+  const charCounts = captions.map(c => [...String(c)].length || 1)
+  const valleys = await detectSilenceValleys(masterWav)
+  const cuts = selectOptimalCutPoints(valleys, total, charCounts)
+
+  if (!cuts) {
+    const fallback = await splitVoiceByChars(masterWav, charCounts, outDir)
+    fallback.forEach((r, idx) => onProgress?.(idx + 1, captions.length, r.duration))
+    fallback.masterVoiceDry = masterWav
+    fallback.lockedVoice = lockedVoice
+    return fallback
+  }
+
+  const boundaries = [0, ...cuts, total]
+  const results = []
+  for (let i = 0; i < captions.length; i++) {
+    const start = boundaries[i]
+    const end = boundaries[i + 1]
+    const out = join(outDir, `voice_${String(i).padStart(4, '0')}.wav`)
+    await run('ffmpeg', [
+      '-y', '-loglevel', 'error',
+      '-i', masterWav,
+      '-ss', start.toFixed(3),
+      '-to', end.toFixed(3),
+      '-c', 'copy',
+      out,
+    ])
+    const duration = await probeDuration(out)
+    results.push({ file: out, duration })
+    onProgress?.(i + 1, captions.length, duration)
+  }
+  results.masterVoiceDry = masterWav
+  results.lockedVoice = lockedVoice
+  return results
+}
+
 export async function splitVoiceByChars(voiceFile, segmentChars, outDir) {
   mkdirSync(outDir, { recursive: true })
   if (!segmentChars.length) return []
   if (segmentChars.length === 1) {
-    // 单段:直接复用,不必切
     return [{ file: voiceFile, duration: await probeDuration(voiceFile) }]
   }
   const total = await probeDuration(voiceFile)
   const totalChars = segmentChars.reduce((a, b) => a + b, 0) || 1
-  // 累积边界(前 i 段的累计时间)
   const boundaries = [0]
   let acc = 0
   for (let i = 0; i < segmentChars.length - 1; i++) {
@@ -215,9 +323,7 @@ export async function splitVoiceByChars(voiceFile, segmentChars, outDir) {
     const start = boundaries[i]
     const end = boundaries[i + 1]
     const out = join(outDir, `voice_seg_${String(i).padStart(4, '0')}.wav`)
-    // -ss 在 input 前是粗略(input demuxer),这里用 input 后的精确切法不可行
-    //(因为要保持 -c copy)。但 wav 容器简单,sample 对齐误差 < 50ms,够用。
-    await run('ffmpeg', ['-y', '-i', voiceFile, '-ss', start.toFixed(3), '-to', end.toFixed(3), '-c', 'copy', out],
+    await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', voiceFile, '-ss', start.toFixed(3), '-to', end.toFixed(3), '-c', 'copy', out],
       { maxBuffer: 8 * 1024 * 1024 })
     if (!existsSync(out)) throw new Error(`配音切分失败:段 ${i} 未产出文件`)
     results.push({ file: out, duration: await probeDuration(out) })
@@ -226,31 +332,34 @@ export async function splitVoiceByChars(voiceFile, segmentChars, outDir) {
 }
 
 /**
- * 为每句文案生成配音。
- *
- * @returns {Promise<Array<{file:string, duration:number}>>} 与 captions 等长、同序
+ * 为每句文案生成配音，并在启动时强制锁定全片唯一音色。
  */
 export async function synthesizeCaptions({
   captions, outDir, engine = 'voxcraft', voice, design, instruction, onProgress,
 }) {
   mkdirSync(outDir, { recursive: true })
+  if (!SUPPORTED_VOICE_ENGINES.includes(engine)) {
+    throw new Error(`未知的配音后端 "${engine}"；可用：gemini（Google 单轨一致性语音）、voxcraft（本地）、edge（微软免费）、mimo（小米限时免费）、minimax（云端 TTS）、museav`)
+  }
+
+  const cfg = readReelConfig()
   const results = []
 
+  if (engine === 'gemini') {
+    if (design || instruction) {
+      throw new Error('Gemini TTS 请通过音色库（reel voices --engine gemini）选择固定音色；音色克隆/设计请用本地 voxcraft')
+    }
+    const lockedVoice = resolveLockedVoice('gemini', voice, { config: cfg })
+    return synthesizeViaGeminiConsistent({ captions, outDir, lockedVoice, onProgress })
+  }
+
   if (engine === 'museav') {
-    // museav speak（museav-cli 3.17.0+）：直连上游 TTS，逐句合成 wav。
-    // 桌面版从 Finder 启动时 PATH 很干净，命令路径用 MUSEA_BIN 覆盖。
-    //
-    // 这条链路以前是直接抛错的——当时 CLI 里确实没有 speak 命令。3.17.0 起
-    // `museav speak` 存在了（直连 MiniMax，不扣中台 credits），所以这里改成真调用。
     const bin = process.env.MUSEA_BIN || 'museav'
-    // speak 必填音色；不给就用 MiniMax 默认音色，不让整条链路因为一个可省的参数挂掉
-    const voiceId = voice || process.env.REEL_MUSEA_VOICE || 'male-qn-qingse'
-    // museav CLI 自己读 ~/.museav.json 的 minimaxApiKey，但 muse·tv 的密钥在
-    // ~/.reel-kit/config.json —— 这里显式透传，避免桌面版出现「密钥配了却不认」
-    const key = process.env.MINIMAX_API_KEY || readReelConfig().minimaxApiKey || ''
+    const voiceId = resolveLockedVoice('museav', voice || process.env.REEL_MUSEA_VOICE, { config: cfg })
+    const key = process.env.MINIMAX_API_KEY || cfg.minimaxApiKey || ''
     const env = key ? { ...process.env, MINIMAX_API_KEY: key } : process.env
     for (let i = 0; i < captions.length; i++) {
-      const text = String(captions[i])
+      const text = normalizeSpokenLine(captions[i])
       const out = join(outDir, `voice_${String(i).padStart(4, '0')}.wav`)
       const args = ['speak', text, '--format', 'wav', '--overwrite', '--out', out, '--voice', voiceId]
       try {
@@ -258,7 +367,7 @@ export async function synthesizeCaptions({
       } catch (e) {
         const detail = String(e.stderr || e.message || '').trim()
         throw new Error(
-          `第 ${i + 1} 句配音失败（"${text.slice(0, 20)}"）：${detail}\n` +
+          `第 ${i + 1} 句配音失败（"${String(captions[i]).slice(0, 20)}"）：${detail}\n` +
           '  museav speak 需要 museav-cli 3.17.0+；用 MUSEA_BIN 指向可用的 museav 可执行文件。',
         )
       }
@@ -267,19 +376,18 @@ export async function synthesizeCaptions({
       results.push({ file: out, duration })
       onProgress?.(i + 1, captions.length, duration)
     }
+    results.lockedVoice = voiceId
     return results
   }
-  if (!['voxcraft', 'minimax', 'edge', 'mimo'].includes(engine)) {
-    throw new Error(`未知的配音后端 "${engine}"；可用：edge（微软在线高保真·免费）、mimo（小米 MiMo·限时免费）、voxcraft（本地）、minimax（云端 TTS·按量计费）`)
-  }
+
   if (engine === 'edge') {
     const { edgeSynthesize } = await import('./edge-tts.mjs')
-    const selectedVoice = voice || 'zh-CN-XiaoxiaoNeural'
+    const selectedVoice = resolveLockedVoice('edge', voice, { config: cfg })
     for (let i = 0; i < captions.length; i++) {
       onProgress?.(i + 1, captions.length, 0, { pending: true })
       const out = join(outDir, `caption_${String(i).padStart(4, '0')}.mp3`)
       const { bytes } = await edgeSynthesize({
-        text: captions[i],
+        text: normalizeSpokenLine(captions[i]),
         voice: selectedVoice,
       })
       writeFileSync(out, bytes)
@@ -287,59 +395,49 @@ export async function synthesizeCaptions({
       results.push({ file: out, duration })
       onProgress?.(i + 1, captions.length, duration)
     }
+    results.lockedVoice = selectedVoice
     return results
   }
+
   if (engine === 'minimax' && (design || instruction)) {
     throw new Error('MiniMax TTS 只做文字配音，不支持音色设计（--design）与指令（--instruction）；这两项请用本地 voxcraft')
   }
   if (engine === 'mimo' && (design || instruction)) {
     throw new Error('MiMo TTS 只做文字配音，不支持音色设计（--design）与指令（--instruction）；这两项请用本地 voxcraft')
   }
-  // MiMo 走独立分支：它的响应结构（audio.data base64）与 MiniMax 的 hex 不同，
-  // 而且要逐句合成才能把出错位置报到句号。
+
   if (engine === 'mimo') {
+    const lockedVoice = resolveLockedVoice('mimo', voice, { config: cfg })
     for (let i = 0; i < captions.length; i++) {
-      const text = captions[i]
+      const text = normalizeSpokenLine(captions[i])
       const out = join(outDir, `voice_${String(i).padStart(4, '0')}.wav`)
       try {
-        await speakViaMimo({ text, out, voice })
+        await speakViaMimo({ text, out, voice: lockedVoice })
       } catch (e) {
-        throw new Error(`第 ${i + 1} 句配音失败（"${text.slice(0, 20)}"）: ${e.message}`)
+        throw new Error(`第 ${i + 1} 句配音失败（"${String(captions[i]).slice(0, 20)}"）: ${e.message}`)
       }
       const duration = await probeDuration(out)
       results.push({ file: out, duration })
       onProgress?.(i + 1, captions.length, duration)
     }
+    results.lockedVoice = lockedVoice
     return results
   }
 
-  /*
-   * voxcraft 的 `voice` 命令在它自己的 venv 里，默认不在 PATH。
-   * 只判断 `which voice` 会误判成「没装」，进而重复装一遍 —— 模型 4.2GB，
-   * 重复装是实打实的浪费（实测本机就有两份 clone，各自下过一份模型）。
-   * 所以先定位再决定，缺什么明确报出来，不自动装那种体量的东西。
-   */
   if (engine === 'voxcraft') {
     const info = locateVoxcraft()
     if (!info.ok) {
       throw new Error(`voxcraft 不可用：${info.reason}\n\n${voxcraftHint(info)}`)
     }
-    if (voice && info.personas.length && !info.personas.includes(voice)) {
+    const lockedVoice = resolveLockedVoice('voxcraft', voice, { voxcraftPersonas: info.personas, config: cfg })
+    if (lockedVoice && info.personas.length && !info.personas.includes(lockedVoice)) {
       throw new Error(
-        `音色 "${voice}" 未注册。${info.home} 里已有：${info.personas.join(', ') || '（空）'}\n` +
-        `  注册：cd ${info.home} && .venv/bin/voice voice add ${voice} <参考音频>`,
+        `音色 "${lockedVoice}" 未注册。${info.home} 里已有：${info.personas.join(', ') || '（空）'}\n` +
+        `  注册：cd ${info.home} && .venv/bin/voice voice add ${lockedVoice} <参考音频>`,
       )
     }
     onProgress?.(0, captions.length, 0, { home: info.home, personas: info.personas })
 
-    /*
-     * 走 web 服务模式，不逐句起进程。
-     *
-     * voxcraft 的 CLI 每次调用都重新加载 4.2GB 模型 —— 8 句就是加载 8 次，
-     * 慢且不稳（实测第 5 句崩在 libc++ 的 recursive_mutex）。
-     * 服务模式一次加载多次调用，代价是要管生命周期，所以用 try/finally 兜住：
-     * 无论成功失败都关掉自己起的服务，不留孤儿进程占着模型内存。
-     */
     let handle = null
     try {
       handle = await ensureServer({
@@ -347,44 +445,35 @@ export async function synthesizeCaptions({
         onLog: msg => onProgress?.(0, captions.length, 0, { log: msg }),
       })
       const files = await synthesizeViaServer({
-        base: handle.base, persona: voice, texts: captions, outDir,
+        base: handle.base, persona: lockedVoice || undefined, texts: captions.map(normalizeSpokenLine), outDir,
         onProgress: (i, total) => onProgress?.(i, total, 0, { pending: true }),
       })
       for (const f of files) results.push({ file: f, duration: await probeDuration(f) })
-      // 时长要等全部下载完再统一读，避免把网络等待混进单句进度里
       results.forEach((r, i) => onProgress?.(i + 1, captions.length, r.duration))
+      results.lockedVoice = lockedVoice || 'default'
       return results
     } finally {
       stopServer(handle)
     }
   }
 
+  const lockedMinimaxVoice = resolveLockedVoice('minimax', voice, { config: cfg })
   for (let i = 0; i < captions.length; i++) {
-    const text = captions[i]
+    const text = normalizeSpokenLine(captions[i])
     const out = join(outDir, `voice_${String(i).padStart(4, '0')}.wav`)
     try {
-      await speakViaMinimax({ text, out, voice })
+      await speakViaMinimax({ text, out, voice: lockedMinimaxVoice })
     } catch (e) {
-      throw new Error(`第 ${i + 1} 句配音失败（"${text.slice(0, 20)}"）: ${e.message}`)
+      throw new Error(`第 ${i + 1} 句配音失败（"${String(captions[i]).slice(0, 20)}"）: ${e.message}`)
     }
     const duration = await probeDuration(out)
     results.push({ file: out, duration })
     onProgress?.(i + 1, captions.length, duration)
   }
+  results.lockedVoice = lockedMinimaxVoice
   return results
 }
 
-/**
- * 由念白时长推导镜头时长。
- *
- * 余量不是保守，是必需：做到「刚好等于念白」时，帧率舍入会让画面**略短于**音频，
- * 结果是每句最后半个字被切掉。这条是从 MoneyPrinterTurbo 的 video.py 里学来的
- * （见 docs/video-compositing-notes.md 第 4 条），那边同样加了安全余量。
- *
- * @param {number[]} voiceDurations
- * @param {number} margin  每镜额外留白秒数
- * @param {number} min     镜头下限，避免极短句一闪而过
- */
 export function durationsFromVoice(voiceDurations, margin = 0.45, min = 1.2) {
   return voiceDurations.map(d => Math.max(min, d + margin))
 }

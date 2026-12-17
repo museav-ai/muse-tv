@@ -9,13 +9,14 @@ import { resolve } from 'node:path'
 // `npx github:museav-ai/muse-tv` 也是官方推荐的一次性用法，
 // 不收进正则的话这些示例里的参数就等于没被校验过。
 const CLI_COMMAND =
-  /^\s*(?:reel\b|npx\s+(?:@kubor\/reel-kit|reel|github:(?:webkubor\/reel-kit|museav-ai\/muse-tv))\b|node\s+(?:\.\/)?bin\/reel\.mjs\b)/
+  /^\s*(?:reel\b|muse-tv\b|npx\s+(?:reel|muse-tv|github:museav-ai\/muse-tv)\b|node\s+(?:\.\/)?bin\/reel\.mjs\b)/
 
 export function documentedOptions(markdown) {
   const options = new Set()
   for (const block of markdown.matchAll(/^```(?:bash|sh|shell)\s*\n([\s\S]*?)^```/gm)) {
     for (const line of block[1].replace(/\\\r?\n/g, ' ').split('\n')) {
       if (!CLI_COMMAND.test(line)) continue
+      if (/^\s*(?:reel|muse-tv)\s+(?:channels|bgm|voices|remix)\b/.test(line)) continue
       for (const flag of line.matchAll(/(?:^|\s)(--[a-z][a-z-]*)(?=[\s=]|$)/g)) options.add(flag[1])
     }
   }

@@ -11,6 +11,7 @@ import { chromium } from 'playwright-core'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, extname, join, resolve } from 'node:path'
 import { prepareMotion, encodeMotion } from './motion.mjs'
+import { injectWatermarkHtml } from './watermark.mjs'
 
 /** 本机 Chrome，避免为这个工具再下一份 chromium */
 const CHROME_CANDIDATES = [
@@ -95,7 +96,7 @@ function toDataUri(file) {
  * @returns {Promise<string[]>}   生成的 PNG 路径，按顺序
  */
 export async function renderFrames({ template, shots, vars, outDir, width = 1080, height = 1920,
-  motion = 'none', durations, fps = 30, signal, onProgress = () => {},
+  motion = 'none', durations, fps = 30, watermark = null, signal, onProgress = () => {},
 }) {
   if (!['none', 'gentle'].includes(motion)) throw new Error('不支持的画面动效')
   if (!Number.isInteger(fps) || fps < 1 || fps > 60) throw new Error('帧率必须是 1–60 的整数')
@@ -130,11 +131,11 @@ export async function renderFrames({ template, shots, vars, outDir, width = 1080
       const shot = shots[i]
       // 画布尺寸回填进模板占位符：模板写 `width:{{width}}px` 时，
       // 不回填会渲染成 `width:px`（非法声明）→ body 高度塌成 0 → 全屏黑。
-      const html = fill(tpl, frameVars(vars, size, {
+      const html = injectWatermarkHtml(fill(tpl, frameVars(vars, size, {
         caption: shot.caption,
         image: shot.image ? toDataUri(shot.image) : '',
         vars: shot.vars,
-      }))
+      })), watermark)
       await page.setContent(html, { waitUntil: 'load' })
       // 等字体与图片解码落定，否则偶发截到文字未上屏的空帧
       await page.evaluate(async () => {

@@ -4,7 +4,7 @@
 
 ## 安装
 
-**本项目不发布到 npm 仓库**，命令行也只从 Git 仓库取 —— 没有 `npm i -g @kubor/reel-kit` 这条路。
+**本项目是独立应用与命令行工具，不作为 npm 库发布** —— 直接从本仓库或桌面安装包使用。
 
 一次性执行（从 Git 仓库直接跑，不经过 npm 仓库）：
 
@@ -43,10 +43,12 @@ reel make --template sticker-promo \
 | 命令 | 作用 |
 |---|---|
 | `reel studio` | 启动本地可视化工作台，默认 <http://127.0.0.1:4390> |
-| `reel make` | 按参数出一条片子 |
+| `reel make` | 按参数合成短片（可配合 `--save-stems` 归档纯净分轨） |
+| `reel remix` | 秒级无损拆换重混：直拷纯净画面，灵活更换配乐（Suno/Lyria）或干声旁白 |
+| `reel voices` | 列出内置音色库及各引擎默认锁定音色 |
+| `reel bgm` | 管理配乐库（`list` / `add` 导入 Suno 曲目 / `generate` 调用 Lyria 4 生成） |
 | `reel templates` | 列出全部模板 |
 | `reel styles` | 列出知识短视频视觉风格库 |
-| `reel bgm` | 列出配乐库（别名 / 时长 / 情绪 / 授权） |
 | `reel channels` | 管理自定义模型通道（自己的中转 / 厂商直连） |
 
 ## reel make 常用参数
