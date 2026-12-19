@@ -2438,14 +2438,18 @@
         if (submit.disabled) return
         submit.disabled = true
         if (fbStatus) fbStatus.textContent = '正在提交…'
+        var traceId = 'MT-' + Math.random().toString(36).slice(2, 8).toUpperCase()
+        var envNote = 'Trace ID: ' + traceId + '\n系统: ' + (navigator.platform || 'unknown') + ' / ' + (navigator.language || '') + '\n窗口: ' + window.innerWidth + 'x' + window.innerHeight
+        var rawTitle = document.getElementById('fb-title').value
+        var rawBody = document.getElementById('fb-body').value
         api.SubmitFeedback(
           document.getElementById('fb-kind').value,
-          document.getElementById('fb-title').value,
-          document.getElementById('fb-body').value,
+          '[' + traceId + '] ' + rawTitle,
+          (rawBody || rawTitle) + '\n\n--- 环境诊断 ---\n' + envNote,
           ''
         ).then(function (res) {
           var seq = res && res.item && res.item.seq
-          if (fbStatus) fbStatus.textContent = seq ? ('已提交（单号 #' + seq + '）') : '已提交，感谢反馈！'
+          if (fbStatus) fbStatus.textContent = seq ? ('已提交（' + traceId + ' · 单号 #' + seq + '）') : ('已提交（' + traceId + '），感谢反馈！')
           fbForm.reset()
         }).catch(function (err) {
           if (fbStatus) fbStatus.textContent = '提交失败：' + String(err)
