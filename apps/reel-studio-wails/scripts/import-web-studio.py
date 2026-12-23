@@ -15,6 +15,9 @@ def digest(path):
 
 
 def main():
+    # 英文版 Windows 的终端默认编码写不出中文
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     args = [a for a in sys.argv[1:] if a != "--apply"]
     if len(args) != 2:
         sys.exit(__doc__)
