@@ -62,6 +62,9 @@ func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text s
 		step.Status = "done"
 		report(step)
 		return assets[0].ID, nil
+	case "stock-clips":
+		return e.FindStockClips(ctx, job.ProjectID, strOr(job.Input["ratio"], "9:16"), stringsFromAny(job.Input["lines"]), job.Input["redo"] == true,
+			func(text string) { progress(text, nil) }, report)
 	case "text-shot":
 		asset, err := e.MakeTextShot(ctx, TextShotInput{ProjectID: job.ProjectID, Action: strOr(job.Input["action"], ""),
 			Ratio: strOr(job.Input["ratio"], "9:16"), Duration: intFromAny(job.Input["duration"])}, func(text string) { progress(text, nil) }, report)

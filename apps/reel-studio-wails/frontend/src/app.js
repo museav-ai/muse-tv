@@ -175,6 +175,7 @@
             setRatio(value)
           },
         })
+        selects.stockRatio = window.ReelSelect.create($('select-stock-ratio'), { items: layoutItems(), value: state.ratio, onChange: setRatio })
         selects.pvRatio = window.ReelSelect.create($('select-pv-ratio'), {
           items: layoutItems(),
           value: state.ratio,
@@ -443,6 +444,7 @@
     $('f-title').value = plan.title
     $('f-subtitle').value = plan.subtitle
     $('f-lines').value = plan.lines.join('\n')
+    $('stock-lines').value = plan.lines.join('\n')
     // 让依赖文案的部分（字数、自动配图）一起更新
     $('f-lines').dispatchEvent(new Event('input'))
     state.ratio = plan.ratio
@@ -468,6 +470,9 @@
         var lines = splitLines($('f-lines').value)
         lines[0] = text
         $('f-lines').value = lines.join('\n')
+        var stockLines = splitLines($('stock-lines').value)
+        stockLines[0] = text
+        $('stock-lines').value = stockLines.join('\n')
         $('f-lines').dispatchEvent(new Event('input'))
       })
       box.appendChild(button)
@@ -2331,7 +2336,7 @@
 
   function wireProductVideo() {
     $('clip-mode-image').addEventListener('click', function () { setClipMode('image') })
-    ;['talk', 'recommendation', 'text', 'product'].forEach(function (mode) {
+    ;['talk', 'recommendation', 'stock', 'text', 'product'].forEach(function (mode) {
       $('clip-mode-' + mode).addEventListener('click', function () { setClipMode(mode) })
     })
     $('btn-read-repo').addEventListener('click', readRepo)
@@ -2355,8 +2360,63 @@
     $('gemini-clear').addEventListener('click', function () {
       engine().ClearGeminiKey().then(refreshGemini).catch(function (err) { $('gemini-status').textContent = String(err) })
     })
+    $('btn-stock').addEventListener('click', submitStock)
+    $('btn-pexels').addEventListener('click', function () { openExternal('https://www.pexels.com') })
+    $('pexels-save').addEventListener('click', function () {
+      $('pexels-save').disabled = true
+      $('pexels-status').textContent = '正在验证…'
+      engine().SavePexelsKey($('pexels-key').value).then(function () {
+        $('pexels-key').value = ''
+        return refreshPexels()
+      }).catch(function (err) { $('pexels-status').textContent = '没保存：' + err })
+        .then(function () { $('pexels-save').disabled = false })
+    })
+    $('pexels-clear').addEventListener('click', function () {
+      engine().ClearPexelsKey().then(refreshPexels).catch(function (err) { $('pexels-status').textContent = String(err) })
+    })
+    refreshPexels()
     refreshGemini()
     setClipMode(state.clipMode)
+  }
+
+  function refreshPexels() {
+    return engine().HasPexelsKey().then(function (has) {
+      $('pexels-status').textContent = has ? '已保存在系统钥匙串。' : '还没有填。免费，每小时可以搜 200 次。'
+    }).catch(fail)
+  }
+
+  function submitStock() {
+    if (!state.projectId) return hintError('先建一个项目。')
+    var input = { kind: 'stock-clips', lines: splitLines($('stock-lines').value), ratio: state.ratio }
+    checkThen(input, function () { submitJob(input) })
+  }
+
+  // 找好的实拍按句子顺序放进「做成片」，文案一起带过去
+  function useStockClips(job) {
+    var input = job.input
+    var projectID = state.projectId
+    var ready = input.replaceId
+      ? Promise.resolve([job.assetId])
+      : engine().StockClipsFor(projectID, input.ratio, input.lines)
+    return ready.then(function (ids) {
+      if (state.projectId !== projectID) return
+      if (input.replaceId) {
+        var at = state.filmClips.indexOf(input.replaceId)
+        if (at >= 0) state.filmClips[at] = ids[0]
+        state.filmLines[ids[0]] = input.lines[0]
+      } else {
+        state.filmClips = ids.filter(Boolean)
+        ids.forEach(function (id, i) { if (id) state.filmLines[id] = input.lines[i] })
+        $('film-narrate').checked = true
+        // 实拍自带的现场声和旁白无关，默认不要
+        $('film-ambient').checked = false
+        paintFilmOptions()
+      }
+      return loadAssets().then(function () { showVideo(ids[0]) })
+    }).then(function () {
+      $('run-hint').textContent = input.replaceId ? '换好了。' : '实拍找好了。在「做成片」里逐个看，不合适就换；都满意了再合成。'
+      $('run-hint').classList.remove('help-error')
+    }).catch(fail)
   }
 
   function refreshGemini() {
@@ -2385,11 +2445,14 @@
   function setClipMode(mode) {
     state.clipMode = mode
     var text = mode === 'text'
-    var product = mode === 'product' || text
-    ;['image', 'talk', 'recommendation', 'text', 'product'].forEach(function (m) {
+    var stock = mode === 'stock'
+    var product = mode === 'product' || text || stock
+    ;['image', 'talk', 'recommendation', 'stock', 'text', 'product'].forEach(function (m) {
       $('clip-mode-' + m).setAttribute('aria-pressed', m === mode ? 'true' : 'false')
     })
-    $('panel-ai-plan').classList.toggle('hidden', product || mode === 'recommendation')
+    $('stock-panel').classList.toggle('hidden', !stock)
+    $('shot-panel').classList.toggle('hidden', stock)
+    $('panel-ai-plan').classList.toggle('hidden', (product && !stock) || mode === 'recommendation')
     $('auto-images-field').classList.toggle('hidden', mode === 'recommendation')
     $('shot-presets-field').classList.toggle('hidden', text)
     $('shot-cost').textContent = text ? '占用 Gemini 额度' : '占用 H3 额度'
@@ -2406,7 +2469,7 @@
     $('ratio-field').classList.toggle('hidden', mode === 'talk')
     $('clip-image-form').classList.toggle('hidden', product)
     $('clip-product-form').classList.toggle('hidden', !product)
-    $('product-asset-help').textContent = text
+    $('product-asset-help').textContent = text || stock
       ? '这种做法不用选图。'
       : product
       ? '选同一款商品的图，最多 9 张。要演示开盖这类动作，把打开后的样子也选上。'
@@ -2452,6 +2515,7 @@
   function syncRatioSelects() {
     if (selects.ratio) selects.ratio.setItems(layoutItems(), state.ratio)
     if (selects.pvRatio) selects.pvRatio.setItems(layoutItems(), state.ratio)
+    if (selects.stockRatio) selects.stockRatio.setItems(layoutItems(), state.ratio)
   }
 
   function setVoice(value) {
@@ -2508,6 +2572,9 @@
     state.filmClips = state.filmClips.filter(function (id) { return shots.some(function (a) { return a.id === id }) })
     clear(box)
     $('film-empty').classList.toggle('hidden', shots.length > 0)
+    // 用上的按出场顺序排在前面，没用的跟在后面
+    var place = function (a) { var at = state.filmClips.indexOf(a.id); return at < 0 ? 99 : at }
+    shots.sort(function (a, b) { return place(a) - place(b) })
     shots.forEach(function (asset, index) {
       var row = el('div', 'rounded-md border border-line p-2.5')
       var head = el('div', 'flex items-center gap-2')
@@ -2528,8 +2595,16 @@
       var view = el('button', 'btn btn-ghost btn-sm', '查看')
       view.type = 'button'
       view.setAttribute('aria-label', '查看' + name)
-      view.addEventListener('click', function () { showVideo(asset.id); $('stage-note').textContent = '商品镜头' })
+      view.addEventListener('click', function () { showVideo(asset.id); $('stage-note').textContent = asset.source === 'Pexels' ? '实拍 · ' + (asset.author || '') + ' / Pexels' : '镜头' })
       head.appendChild(view)
+      if (order >= 0 && asset.stockLine) {
+        var swap = el('button', 'btn btn-secondary btn-sm', '换一个')
+        swap.type = 'button'
+        swap.addEventListener('click', function () {
+          submitJob({ kind: 'stock-clips', lines: [asset.stockLine], ratio: asset.ratio, redo: true, replaceId: asset.id })
+        })
+        head.appendChild(swap)
+      }
       row.appendChild(head)
       if (order >= 0) {
         var line = el('input', 'input input-md mt-2')
@@ -2560,7 +2635,7 @@
     if (end && !$('film-end-title').value.trim()) return hintError('片尾还没写标题。', 'film-end-title')
     submitJob({
       kind: 'product-film',
-      title: $('film-end-title').value.trim() || '商品视频',
+      title: $('film-end-title').value.trim() || (state.clipMode === 'product' ? '商品视频' : Array.from(lines.filter(Boolean)[0] || '混剪').slice(0, 18).join('')),
       ratio: state.ratio,
       clipIds: state.filmClips.slice(),
       lines: lines,
@@ -2578,7 +2653,7 @@
     })
   }
 
-  var PRODUCT_FIELDS = { 'pv-action': '', 'pv-duration': '8', 'film-end-title': '', 'film-end-offer': '', 'film-end-footer': '', 'f-source': '', 'repo-url': '' }
+  var PRODUCT_FIELDS = { 'pv-action': '', 'pv-duration': '8', 'film-end-title': '', 'film-end-offer': '', 'film-end-footer': '', 'f-source': '', 'repo-url': '', 'stock-lines': '' }
   var PRODUCT_CHECKS = { 'film-captions': true, 'film-narrate': false, 'film-ambient': true, 'film-end': false }
 
   function productDraft() {
@@ -2668,6 +2743,8 @@
         $('run-hint').textContent = '稿子写好了。看一遍，改顺口了再点「开始制作」。'
         $('run-hint').classList.remove('help-error')
       }).catch(fail)
+    } else if (job.status === 'succeeded' && job.input && job.input.kind === 'stock-clips') {
+      useStockClips(job)
     } else if (job.status === 'succeeded' && job.input && job.input.kind === 'line-images') {
       var imagesProject = state.projectId
       engine().LineImagesFor(imagesProject, lineImageRatio(), splitLines($('f-lines').value)).then(function (ids) {
@@ -2818,7 +2895,7 @@
     }
     state.jobs.forEach(function (job) {
       var input = job.input || {}
-      var title = { storyboard: 'AI 写稿', 'product-shot': '商品镜头', 'text-shot': '文字生成镜头', 'line-images': '按文案配图', 'product-film': '商品成片',
+      var title = { storyboard: 'AI 写稿', 'product-shot': '商品镜头', 'text-shot': '文字生成镜头', 'stock-clips': '找实拍素材', 'line-images': '按文案配图', 'product-film': '商品成片',
         talk: '知识口播', recommendation: '项目推荐', export: '素材合成', speech: '配音', image: '图片', video: 'AI 镜头', 'voice-design': '新建音色', clone: '克隆配音' }[input.kind] || '视频制作'
       var row = el('div', 'flex items-center gap-2')
       var button = el('button', 'btn btn-ghost btn-sm min-w-0 flex-1 justify-start', title + ' · ' + (job.createdAt || '').replace('T', ' ').slice(0, 16))

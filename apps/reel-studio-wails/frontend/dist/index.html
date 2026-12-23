@@ -156,12 +156,13 @@
               <p class="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-lo">MUSE · TV</p>
               <h1 class="mt-1.5 text-2xl font-semibold tracking-tight text-ink">做一条短视频</h1>
               <p class="mt-1 text-xs leading-relaxed text-ink-lo">
-                没有图片，就用知识口播、图文短片（可以自动配图）或文字生成视频。商品视频必须有商品图。
+                没有图片，就用知识口播、图文短片（可以自动配图）、实拍混剪或文字生成视频。商品视频必须有商品图。
               </p>
               <div class="mt-3 flex flex-wrap gap-2" role="group" aria-label="做法">
                 <button id="clip-mode-image" class="btn btn-secondary btn-sm" type="button" aria-pressed="true">图文短片</button>
                 <button id="clip-mode-talk" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">知识口播</button>
                 <button id="clip-mode-recommendation" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">项目推荐</button>
+                <button id="clip-mode-stock" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">实拍混剪</button>
                 <button id="clip-mode-text" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">文字生成视频</button>
                 <button id="clip-mode-product" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">商品视频</button>
               </div>
@@ -300,9 +301,23 @@
               </div>
             </div>
 
-            <!-- 商品视频：先出镜头（计费），再做成片（本机） -->
+            <!-- 实拍混剪、文字生成视频、商品视频：先有镜头（计费），再做成片（本机） -->
+            <div id="stock-panel" class="panel mb-4 hidden shrink-0">
+              <div class="panel-head"><h2 class="panel-title">按文案找实拍</h2><span class="badge">免费</span></div>
+              <div class="panel-body">
+                <div class="field">
+                  <label class="label" for="stock-lines">文案 <span class="label-hint">一行一句，一句一个镜头</span></label>
+                  <textarea id="stock-lines" class="input" rows="7" placeholder="闹钟响第三遍，你还是没起来&#10;不是你懒，是天还没亮"></textarea>
+                  <p class="help">最多 8 句，每句不超过 40 字。找好的镜头会出现在下面「做成片」，可以逐个看、逐个换。</p>
+                </div>
+                <div class="field"><span class="label" id="label-stock-ratio">画幅</span><div id="select-stock-ratio" aria-labelledby="label-stock-ratio"></div></div>
+                <button id="btn-stock" class="btn btn-primary btn-md w-full" type="button">找实拍素材</button>
+                <p class="help mt-2">视频素材由 <button id="btn-pexels" class="underline" type="button">Pexels</button> 提供。文案会用来想搜索词，发给写稿用的模型服务。</p>
+              </div>
+            </div>
+
             <div id="clip-product-form" class="hidden">
-              <div class="panel mb-4 shrink-0">
+              <div id="shot-panel" class="panel mb-4 shrink-0">
                 <div class="panel-head"><h2 class="panel-title">生成镜头</h2><span id="shot-cost" class="badge">占用 H3 额度</span></div>
                 <div class="panel-body">
                   <div id="shot-presets-field" class="field">
@@ -495,6 +510,13 @@
             <button id="gemini-clear" class="btn btn-ghost btn-md shrink-0" type="button">移除</button>
           </div>
           <p id="gemini-status" class="help" role="status" aria-live="polite"></p>
+          <label class="label mt-3" for="pexels-key">Pexels API Key <span class="label-hint">找免费实拍素材</span></label>
+          <div class="flex gap-2">
+            <input id="pexels-key" class="input input-md min-w-0 flex-1" type="password" autocomplete="off" placeholder="在 pexels.com/api 免费申请" />
+            <button id="pexels-save" class="btn btn-secondary btn-md shrink-0" type="button">验证并保存</button>
+            <button id="pexels-clear" class="btn btn-ghost btn-md shrink-0" type="button">移除</button>
+          </div>
+          <p id="pexels-status" class="help" role="status" aria-live="polite"></p>
         </div>
         <p id="ai-settings-status" class="help" role="status" aria-live="polite"></p>
         <div class="mt-4 flex flex-wrap justify-end gap-2">

@@ -308,6 +308,7 @@ func (e *Engine) MakeProductFilm(ctx context.Context, input ProductFilmInput, pr
 
 	clips := make([]string, len(input.ClipIDs))
 	durations := make([]float64, len(input.ClipIDs))
+	stock := make([]bool, len(input.ClipIDs))
 	for i, id := range input.ClipIDs {
 		asset, err := e.store.Asset(id, input.ProjectID)
 		if err != nil {
@@ -319,6 +320,10 @@ func (e *Engine) MakeProductFilm(ctx context.Context, input ProductFilmInput, pr
 		clips[i] = e.store.Path(asset)
 		if durations[i], err = videoStreamDuration(ctx, clips[i]); err != nil || durations[i] <= 0 {
 			return nil, fmt.Errorf("读不出第 %d 个镜头的时长", i+1)
+		}
+		// 实拍素材常有十几秒，整段放会拖沓：有旁白就跟着旁白走，没有就只留几秒。
+		if stock[i] = extraString(asset, "stockId") != ""; stock[i] && !(input.Narrate && lines[i] != "") {
+			durations[i] = min(durations[i], stockIdleSecs)
 		}
 	}
 
@@ -374,6 +379,9 @@ func (e *Engine) MakeProductFilm(ctx context.Context, input ProductFilmInput, pr
 				need := narrationLength([]float64{d}) + episodeTailMargin
 				if need > durations[i] {
 					return fmt.Errorf("第 %d 个镜头的旁白要 %.1f 秒，镜头只有 %.1f 秒；请删短文案", i+1, need, durations[i])
+				}
+				if stock[i] {
+					durations[i] = min(durations[i], need+stockTailExtra)
 				}
 				return buildNarration(ctx, []string{file}, []float64{d}, track)
 			})

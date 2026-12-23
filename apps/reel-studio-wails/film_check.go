@@ -79,6 +79,15 @@ func (e *Engine) CheckBeforeRun(projectID string, input map[string]any) ([]Check
 		}
 		in.ProjectID = projectID
 		return e.checkLines(c, kind, in), nil
+	case "stock-clips":
+		lines := stringsFromAny(input["lines"])
+		secs := c.copy(lines, productFilmLineMax)
+		if !e.HasPexelsKey() {
+			c.add("流程", "block", "先在「AI 设置」里填 Pexels API Key，免费申请。")
+		}
+		e.checkMachine(c, true)
+		return c.finish(map[string]string{"文案": fmt.Sprintf("%d 句，大约 %.0f 秒。", len(lines), secs),
+			"素材": "会按每句话找一段实拍，找好先给你看。", "流程": "可以开始，这一步免费。"}), nil
 	case "text-shot", "product-shot":
 		return e.checkShot(c, kind, projectID, input), nil
 	}
@@ -93,20 +102,15 @@ func (c *checklist) claims(text string) {
 	}
 }
 
-func (e *Engine) checkLines(c *checklist, kind string, in ProductInput) []CheckItem {
-	lines := []string{}
-	for _, l := range in.Lines {
-		if l = strings.TrimSpace(l); l != "" {
-			lines = append(lines, l)
-		}
-	}
+// copy 查文案，返回估算时长（秒）。
+func (c *checklist) copy(lines []string, maxRunes int) float64 {
 	total, seen := 0, map[string]int{}
 	for i, l := range lines {
 		n := utf8.RuneCountInString(l)
 		total += n
 		switch {
-		case n > 80:
-			c.add("文案", "block", "第 %d 句有 %d 字，最多 80 字，拆成两句。", i+1, n)
+		case n > maxRunes:
+			c.add("文案", "block", "第 %d 句有 %d 字，最多 %d 字，拆成两句。", i+1, n, maxRunes)
 		case n > 36:
 			c.add("文案", "warn", "第 %d 句有 %d 字，同一个画面要停 %.0f 秒左右，拆开更好看。", i+1, n, float64(n)/speechRunesPerSec)
 		}
@@ -137,6 +141,17 @@ func (e *Engine) checkLines(c *checklist, kind string, in ProductInput) []CheckI
 	if secs > 75 {
 		c.add("文案", "warn", "整条大约 %.0f 秒，偏长，考虑拆成两条。", secs)
 	}
+	return secs
+}
+
+func (e *Engine) checkLines(c *checklist, kind string, in ProductInput) []CheckItem {
+	lines := []string{}
+	for _, l := range in.Lines {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	secs := c.copy(lines, 80)
 	if strings.TrimSpace(in.Title) == "" {
 		c.add("文案", "warn", "没有标题，画面上方会空着。")
 	}
