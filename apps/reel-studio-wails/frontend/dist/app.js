@@ -1758,6 +1758,9 @@
     renderJobs()
     setRunning(false)
     renderProjects()
+    // 两类项目的界面不同，切项目必须跟着换，否则短视频项目会停在短剧页面
+    renderWorkspaceTabs()
+    clearStageEmbed()
     renderSteps()
     paintStage()
     loadAssets()
@@ -1817,6 +1820,7 @@
         if (projectID !== state.projectId) return
         state.videos = (assets || []).filter(function (asset) { return asset.mime === 'video/mp4' })
         renderVideos()
+        renderAudios((assets || []).filter(function (asset) { return (asset.mime || '').indexOf('audio/') === 0 }))
         // 画面素材只收能当画面的图：真人参考、兵器、三视图拼图都不算
         //（见 docs/asset-classification.md，它们各有各的位置）
         state.assets = (assets || []).filter(function (asset) {
@@ -1829,6 +1833,25 @@
         renderAssets()
       })
       .catch(fail)
+  }
+
+  function renderAudios(audios) {
+    var box = $('audio-list')
+    clear(box)
+    $('audio-panel').classList.toggle('hidden', !audios.length)
+    $('audio-count').textContent = audios.length + ' 条'
+    audios.slice().reverse().forEach(function (asset) {
+      var row = el('div')
+      // 配音素材的名字多半是编号，念的那句话更好认
+      row.appendChild(el('p', 'mb-1 truncate text-2xs text-ink-mid', asset.prompt || asset.name || '声音'))
+      var player = el('audio', 'h-8 w-full')
+      player.controls = true
+      player.preload = 'none'
+      player.src = '/media/' + asset.id
+      player.setAttribute('aria-label', asset.prompt || asset.name || '声音')
+      row.appendChild(player)
+      box.appendChild(row)
+    })
   }
 
   function renderVideos() {
@@ -2547,14 +2570,16 @@
     }
     state.jobs.forEach(function (job) {
       var input = job.input || {}
-      var title = { storyboard: 'AI 分镜', 'product-shot': '商品镜头', 'product-film': '商品成片' }[input.kind] || '视频制作'
+      var title = { storyboard: 'AI 分镜', 'product-shot': '商品镜头', 'product-film': '商品成片',
+        talk: '知识口播', recommendation: '项目推荐', export: '素材合成', speech: '配音', image: '图片', video: 'AI 镜头', 'voice-design': '新建音色', clone: '克隆配音' }[input.kind] || '视频制作'
       var row = el('div', 'flex items-center gap-2')
       var button = el('button', 'btn btn-ghost btn-sm min-w-0 flex-1 justify-start', title + ' · ' + (job.createdAt || '').replace('T', ' ').slice(0, 16))
       button.type = 'button'
       button.addEventListener('click', function () {
         state.inspectedJob = job
         renderSteps()
-        if (/^product/.test(input.kind || '') && job.status === 'succeeded' && job.assetId) showVideo(job.assetId)
+        // 从网页版迁来的记录类型更多（口播、推荐、合成…），按产出是不是视频来判断能不能放
+        if (job.assetId && state.videos.some(function (v) { return v.id === job.assetId })) showVideo(job.assetId)
       })
       row.appendChild(button)
       if (input.kind === 'storyboard' && job.status === 'succeeded' && job.assetId) {
@@ -2599,6 +2624,8 @@
     if (input.prompt) details.push('生成要求：' + input.prompt)
     if (input.action) details.push('镜头描述：' + input.action)
     if (Array.isArray(input.lines)) details.push('分镜文案：\n' + input.lines.join('\n'))
+    if (typeof input.captions === 'string' && input.captions) details.push('分镜文案：\n' + input.captions)
+    if (input.repoUrl) details.push('项目地址：' + input.repoUrl)
     if (upstream.requestedModel) details.push('请求模型：' + upstream.requestedModel)
     if (upstream.actualModel) details.push('实际模型：' + upstream.actualModel)
     if (job && job.message) details.push('状态：' + job.message)
