@@ -354,7 +354,7 @@ func Redact(msg string) string {
 
 var (
 	bearerRe  = regexp.MustCompile(`(?i)Bearer\s+\S+`)
-	secretRe  = regexp.MustCompile(`\b(?:sk-|eyJ)[\w.-]{15,}`)
+	secretRe  = regexp.MustCompile(`\b(?:sk-|eyJ|AIza|AQ\.)[\w.-]{15,}`)
 	urlRe     = regexp.MustCompile(`https?://\S+`)
 	absPathRe = regexp.MustCompile(`(^|\s)/(?:[\w.@+-]+/)+[\w.@+-]*`)
 )

@@ -229,6 +229,8 @@ type ProductFilmInput struct {
 	Captions    bool
 	Narrate     bool
 	KeepAmbient bool
+	// BGMID 选了配乐就用配乐，不再保留镜头自带的声音（两种底叠起来会糊）。
+	BGMID string
 
 	EndCard    bool
 	EndImageID string
@@ -423,7 +425,16 @@ func (e *Engine) MakeProductFilm(ctx context.Context, input ProductFilmInput, pr
 	}
 
 	bed := ""
-	if input.KeepAmbient {
+	if input.BGMID != "" {
+		asset, err := e.store.Asset(input.BGMID, input.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(asset.MIME, "audio/") {
+			return nil, errors.New("配乐必须是音频")
+		}
+		bed = e.store.Path(asset)
+	} else if input.KeepAmbient {
 		if bed, err = ambientBed(ctx, clips, durations, input.EndCard, temp); err != nil {
 			return nil, err
 		}
@@ -622,7 +633,7 @@ func productFilmInputFromMap(projectID string, in map[string]any) ProductFilmInp
 	flag := func(key string) bool { v, _ := in[key].(bool); return v }
 	return ProductFilmInput{ProjectID: projectID, ClipIDs: stringsFromAny(in["clipIds"]), Lines: stringsFromAny(in["lines"]),
 		Title: strOr(in["title"], ""), Ratio: strOr(in["ratio"], "9:16"),
-		Captions: flag("captions"), Narrate: flag("narrate"), KeepAmbient: flag("keepAmbient"),
+		Captions: flag("captions"), Narrate: flag("narrate"), KeepAmbient: flag("keepAmbient"), BGMID: strOr(in["bgmId"], ""),
 		EndCard: flag("endCard"), EndImageID: strOr(in["endImageId"], ""), EndTitle: strOr(in["endTitle"], ""),
 		EndOffer: strOr(in["endOffer"], ""), EndFooter: strOr(in["endFooter"], ""),
 		VoiceBackend: strOr(in["voiceBackend"], ""), VoiceModel: strOr(in["voiceModel"], ""), VoiceID: strOr(in["voiceId"], ""),
