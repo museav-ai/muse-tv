@@ -26,6 +26,7 @@ const (
 	geminiAccount    = "gemini"
 	geminiImageModel = "gemini-nano-banana-3"
 	geminiVideoModel = "gemini-omni-1.2-flash"
+	geminiTextModel  = "gemini-flash-latest"
 	geminiMinSecs    = 3
 	geminiMaxSecs    = 15
 	geminiMaxBody    = 256 << 20

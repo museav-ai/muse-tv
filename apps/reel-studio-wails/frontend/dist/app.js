@@ -443,11 +443,39 @@
     $('f-title').value = plan.title
     $('f-subtitle').value = plan.subtitle
     $('f-lines').value = plan.lines.join('\n')
+    // 让依赖文案的部分（字数、自动配图）一起更新
+    $('f-lines').dispatchEvent(new Event('input'))
     state.ratio = plan.ratio
     syncRatioSelects()
     paintLineCount()
     paintLayout()
     paintStage()
+  }
+
+  // 稿子附带的东西：换开头、要核实的说法。跟着稿子走，换项目就清掉
+  function renderScriptExtras(plan) {
+    var openings = (plan && plan.openings) || []
+    var facts = (plan && plan.facts) || []
+    $('script-extras').classList.toggle('hidden', !openings.length && !facts.length)
+    var box = $('script-openings')
+    clear(box)
+    if (openings.length) box.appendChild(el('p', 'text-ink-lo', '换个开头：'))
+    if (openings.length) [plan.lines[0]].concat(openings).forEach(function (text) {
+      var button = el('button', 'btn btn-secondary btn-sm h-auto whitespace-normal py-1.5 text-left', text)
+      button.type = 'button'
+      button.addEventListener('click', function () {
+        if (state.mode === 'code' && !setMode('form')) return
+        var lines = splitLines($('f-lines').value)
+        lines[0] = text
+        $('f-lines').value = lines.join('\n')
+        $('f-lines').dispatchEvent(new Event('input'))
+      })
+      box.appendChild(button)
+    })
+    var list = $('script-facts')
+    clear(list)
+    if (facts.length) list.appendChild(el('p', 'text-ink-lo', '发布前请核实，AI 可能写错：'))
+    facts.forEach(function (fact) { list.appendChild(el('p', 'mt-1', '· ' + fact)) })
   }
 
   function setMode(mode) {
@@ -2564,6 +2592,7 @@
     state.pickedImages = draft.picked || []
     state.filmClips = draft.clips || []
     state.bgmId = draft.bgm || ''
+    renderScriptExtras(null)
     state.talkStyle = draft.style || 'paper'
     if (selects.style) selects.style.setItems(selects.style.items, state.talkStyle)
     state.filmLines = draft.lines || {}
@@ -2633,9 +2662,10 @@
         if (state.projectId !== projectID) return
         applyPlan(plan)
         state.planId = job.assetId
-        if (state.mode !== 'code') setMode('code')
-        else $('f-code').value = JSON.stringify(plan, null, 2)
-        $('run-hint').textContent = '分镜已生成，请审阅后开始制作。'
+        $('f-code').value = JSON.stringify(plan, null, 2)
+        setMode('form')
+        renderScriptExtras(plan)
+        $('run-hint').textContent = '稿子写好了。看一遍，改顺口了再点「开始制作」。'
         $('run-hint').classList.remove('help-error')
       }).catch(fail)
     } else if (job.status === 'succeeded' && job.input && job.input.kind === 'line-images') {
@@ -2788,7 +2818,7 @@
     }
     state.jobs.forEach(function (job) {
       var input = job.input || {}
-      var title = { storyboard: 'AI 分镜', 'product-shot': '商品镜头', 'text-shot': '文字生成镜头', 'line-images': '按文案配图', 'product-film': '商品成片',
+      var title = { storyboard: 'AI 写稿', 'product-shot': '商品镜头', 'text-shot': '文字生成镜头', 'line-images': '按文案配图', 'product-film': '商品成片',
         talk: '知识口播', recommendation: '项目推荐', export: '素材合成', speech: '配音', image: '图片', video: 'AI 镜头', 'voice-design': '新建音色', clone: '克隆配音' }[input.kind] || '视频制作'
       var row = el('div', 'flex items-center gap-2')
       var button = el('button', 'btn btn-ghost btn-sm min-w-0 flex-1 justify-start', title + ' · ' + (job.createdAt || '').replace('T', ' ').slice(0, 16))
@@ -2801,7 +2831,7 @@
       })
       row.appendChild(button)
       if (input.kind === 'storyboard' && job.status === 'succeeded' && job.assetId) {
-        var use = el('button', 'btn btn-secondary btn-sm', '载入分镜')
+        var use = el('button', 'btn btn-secondary btn-sm', '载入稿子')
         use.type = 'button'
         use.addEventListener('click', function () {
           var projectID = state.projectId
@@ -2810,8 +2840,9 @@
             applyPlan(plan)
             state.planId = job.assetId
             $('ai-prompt').value = input.prompt || ''
-            if (state.mode !== 'code') setMode('code')
-            else $('f-code').value = JSON.stringify(plan, null, 2)
+            $('f-code').value = JSON.stringify(plan, null, 2)
+            setMode('form')
+            renderScriptExtras(plan)
           }).catch(fail)
         })
         row.appendChild(use)

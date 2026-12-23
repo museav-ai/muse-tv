@@ -43,7 +43,7 @@
           </div>
           <p class="mt-2 text-2xs leading-relaxed text-ink-lo">
             素材与成片留在这台机器上<br />
-            AI 分镜会连接你配置的模型服务
+            AI 写稿和生成画面会连接模型服务
           </p>
           <div class="mt-3 flex items-center gap-2">
             <button id="btn-check-update" type="button" class="btn btn-ghost btn-sm flex-1">检查更新</button>
@@ -168,12 +168,16 @@
             </div>
 
             <div id="panel-ai-plan" class="panel mb-4 shrink-0">
-              <div class="panel-head"><h2 class="panel-title">AI 分镜</h2><span class="badge">可选</span></div>
+              <div class="panel-head"><h2 class="panel-title">给个主题，AI 写稿</h2><span class="badge">第一步 · 也可以自己写</span></div>
               <div class="panel-body">
-                <label class="label" for="ai-prompt">视频生成要求</label>
-                <textarea id="ai-prompt" class="input" rows="3" maxlength="4000" placeholder="描述产品、受众、重点和风格；不要填写不想发给模型服务的信息"></textarea>
-                <p class="help">发送给你在 AI 设置中指定的服务，可能产生费用。生成后可审阅或修改，再开始制作。</p>
-                <button id="btn-generate-plan" class="btn btn-secondary btn-md mt-3" type="button">生成分镜</button>
+                <label class="label" for="ai-prompt">想讲什么</label>
+                <textarea id="ai-prompt" class="input" rows="3" maxlength="4000" placeholder="例如：为什么冬天早上起不来，给上班族看，30 秒，最后教一个马上能用的办法"></textarea>
+                <p class="help">写完会自动挑一遍毛病再给你。内容会发给 Gemini（填了 Key 时）或你设置的模型服务，可能产生少量费用。</p>
+                <button id="btn-generate-plan" class="btn btn-secondary btn-md mt-3" type="button">写稿</button>
+                <div id="script-extras" class="mt-3 hidden border-t border-line pt-3 text-xs leading-relaxed text-ink-mid">
+                  <div id="script-openings" class="flex flex-col items-start gap-2"></div>
+                  <div id="script-facts" class="mt-3"></div>
+                </div>
               </div>
             </div>
 
