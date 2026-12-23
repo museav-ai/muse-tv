@@ -155,26 +155,20 @@
             <div class="mb-4 shrink-0">
               <p class="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-lo">MUSE · TV</p>
               <h1 class="mt-1.5 text-2xl font-semibold tracking-tight text-ink">做一条短视频</h1>
-              <p class="mt-1 text-xs leading-relaxed text-ink-lo">
-                没有图片，就用知识口播、图文短片（可以自动配图）、实拍混剪或文字生成视频。商品视频必须有商品图。
-              </p>
-              <div class="mt-3 flex flex-wrap gap-2" role="group" aria-label="做法">
-                <button id="clip-mode-image" class="btn btn-secondary btn-sm" type="button" aria-pressed="true">图文短片</button>
-                <button id="clip-mode-talk" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">知识口播</button>
-                <button id="clip-mode-recommendation" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">项目推荐</button>
-                <button id="clip-mode-stock" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">实拍混剪</button>
-                <button id="clip-mode-text" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">文字生成视频</button>
+              <div class="mt-3 flex flex-wrap gap-2" role="group" aria-label="做什么">
+                <button id="clip-mode-main" class="btn btn-secondary btn-sm" type="button" aria-pressed="true">讲一件事</button>
                 <button id="clip-mode-product" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">商品视频</button>
+                <button id="clip-mode-recommendation" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">推荐 GitHub 项目</button>
               </div>
             </div>
 
             <div id="panel-ai-plan" class="panel mb-4 shrink-0">
-              <div class="panel-head"><h2 class="panel-title">给个主题，AI 写稿</h2><span class="badge">第一步 · 也可以自己写</span></div>
+              <div class="panel-head"><h2 class="panel-title">1　想讲什么</h2><span class="badge">已经有稿子就跳过</span></div>
               <div class="panel-body">
-                <label class="label" for="ai-prompt">想讲什么</label>
+                <label class="sr-only" for="ai-prompt">想讲什么</label>
                 <textarea id="ai-prompt" class="input" rows="3" maxlength="4000" placeholder="例如：为什么冬天早上起不来，给上班族看，30 秒，最后教一个马上能用的办法"></textarea>
-                <p class="help">写完会自动挑一遍毛病再给你。内容会发给 Gemini（填了 Key 时）或你设置的模型服务，可能产生少量费用。</p>
-                <button id="btn-generate-plan" class="btn btn-secondary btn-md mt-3" type="button">写稿</button>
+                <p class="help">写一句话就行，讲给谁看、多长也可以说。内容会发给 Gemini 或你设置的模型服务，费用很少。</p>
+                <button id="btn-generate-plan" class="btn btn-secondary btn-md mt-3" type="button">帮我写稿</button>
                 <div id="script-extras" class="mt-3 hidden border-t border-line pt-3 text-xs leading-relaxed text-ink-mid">
                   <div id="script-openings" class="flex flex-col items-start gap-2"></div>
                   <div id="script-facts" class="mt-3"></div>
@@ -182,19 +176,6 @@
               </div>
             </div>
 
-            <div class="panel mb-4 shrink-0">
-              <div class="panel-head">
-                <h2 class="panel-title">素材</h2>
-                <button id="btn-pick-images-2" class="btn btn-ghost btn-sm" type="button">＋ 导入图片</button>
-              </div>
-              <div class="panel-body">
-                <div id="product-asset-grid" class="grid grid-cols-3 gap-2"></div>
-                <p id="product-asset-empty" class="text-2xs leading-relaxed text-ink-lo">
-                  还没有素材。先导入图片。
-                </p>
-                <p id="product-asset-help" class="help"></p>
-              </div>
-            </div>
             <!-- 角色属于短剧项目（角色 标签页）；短视频不展示，保留节点供旧逻辑挂载 -->
             <div class="panel mb-4 hidden shrink-0" aria-hidden="true">
               <div class="panel-head">
@@ -212,110 +193,94 @@
               </div>
             </div>
 
-            <!-- 图文短片：文案与制作 -->
-            <div id="clip-image-form">
-              <div id="repo-fields" class="panel mb-4 hidden shrink-0">
-                <div class="panel-head"><h2 class="panel-title">项目地址</h2></div>
-                <div class="panel-body">
-                  <label class="label" for="repo-url">GitHub 公开项目</label>
-                  <div class="flex gap-2">
-                    <input id="repo-url" class="input input-md min-w-0 flex-1" placeholder="https://github.com/用户名/仓库名" />
-                    <button id="btn-read-repo" class="btn btn-secondary btn-md shrink-0" type="button">读取项目</button>
-                  </div>
-                  <p class="help">会读取简介、README 和截图，填好标题、旁白和画面。请看过再制作。</p>
+            <div id="repo-fields" class="panel mb-4 hidden shrink-0">
+              <div class="panel-head"><h2 class="panel-title">项目地址</h2></div>
+              <div class="panel-body">
+                <label class="label" for="repo-url">GitHub 公开项目</label>
+                <div class="flex gap-2">
+                  <input id="repo-url" class="input input-md min-w-0 flex-1" placeholder="https://github.com/用户名/仓库名" />
+                  <button id="btn-read-repo" class="btn btn-secondary btn-md shrink-0" type="button">读取项目</button>
                 </div>
+                <p class="help">会读取简介、README 和截图，填好标题、旁白和画面。请看过再制作。</p>
               </div>
-              <div class="panel mb-4 shrink-0">
-                <div class="panel-head">
-                  <h2 class="panel-title">镜头内容</h2>
-                  <span id="layout-badge" class="badge">—</span>
-                </div>
-                <div class="panel-body">
-                  <div role="group" aria-label="分镜编辑方式" class="mb-4 flex gap-2">
-                    <button id="mode-form" class="btn btn-secondary btn-sm" type="button" aria-pressed="true">表单模式</button>
-                    <button id="mode-code" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">分镜代码</button>
-                  </div>
-                  <div id="code-editor" class="field hidden">
-                    <label class="label" for="f-code">分镜 JSON</label>
-                    <textarea id="f-code" class="input font-mono" rows="10" spellcheck="false"></textarea>
-                    <p class="help">编辑标题、画幅和逐句文案；这是安全的数据格式，不执行任意代码。切回表单会校验。</p>
-                  </div>
-                  <div id="form-editor">
+            </div>
+
+            <div id="copy-panel" class="panel mb-4 shrink-0">
+              <div class="panel-head"><h2 class="panel-title">2　文案</h2><span id="lines-count" class="badge">0 / 8 句</span></div>
+              <div class="panel-body">
+                <div id="form-editor">
                   <div class="field">
                     <label class="label" for="f-title">标题</label>
                     <input id="f-title" class="input input-md" maxlength="40" placeholder="这支视频的一句话主题" />
                   </div>
-
-                  <div class="field">
-                    <label class="label" for="f-subtitle">副标题 <span class="label-hint">可选</span></label>
-                    <input id="f-subtitle" class="input input-md" maxlength="40" placeholder="出现在标题旁边的短句" />
-                  </div>
-
-                  <div id="talk-fields" class="hidden">
-                    <div class="field"><span class="label" id="label-style">画面风格</span><div id="select-style" aria-labelledby="label-style"></div></div>
-                    <div class="field">
-                      <label class="label" for="f-source">出处 <span class="label-hint">可选</span></label>
-                      <input id="f-source" class="input input-md" maxlength="60" placeholder="例如：《史记·商君列传》" />
-                    </div>
-                  </div>
-
-                  <div class="grid grid-cols-2 gap-3">
-                    <div id="ratio-field" class="field">
-                      <label class="label" id="label-ratio">画幅</label>
-                      <div id="select-ratio" aria-labelledby="label-ratio"></div>
-                    </div>
-                    <div class="field">
-                      <label class="label" id="label-voice">语音通道</label>
-                      <div id="select-voice" aria-labelledby="label-voice"></div>
-                    </div>
-                  </div>
-
-                  <div class="field">
-                    <label class="label" for="f-lines">
-                      介绍词 <span class="label-hint">一行一句，一句一镜</span>
-                    </label>
-                    <textarea id="f-lines" class="input" rows="7" placeholder="这是我们花了两年做出来的一支笔&#10;笔尖是 0.2 毫米，转起来很稳"></textarea>
-                    <div class="mt-1.5 flex items-start justify-between gap-3">
-                      <p class="help">最多 8 句，每句不超过 80 字。句子越长，镜头越长。</p>
-                      <span id="lines-count" class="shrink-0 text-2xs text-ink-dim">0 / 8 行</span>
-                    </div>
-                  </div>
-                  </div>
-
-                  <div class="field"><span class="label" id="label-bgm">背景音乐</span><div id="select-bgm" aria-labelledby="label-bgm"></div><p class="help">在右上角「导入素材」里选音频，就会出现在这里。</p></div>
-                  <details class="mb-4 border-t border-line pt-3">
-                    <summary class="cursor-pointer text-xs font-medium text-ink-mid">更多制作设置</summary>
-                    <div class="mt-3 grid grid-cols-2 gap-3">
-                      <div class="field"><label class="label" for="f-pause">句间停顿（秒）</label><input id="f-pause" type="number" class="input input-md" min="0" max="2" step="0.05" value="0.4" /></div>
-                      <div class="field"><label class="label" id="label-motion">画面运动</label><div id="select-motion" aria-labelledby="label-motion"></div></div>
-                      <div class="field"><label class="label" id="label-transition">镜间转场</label><div id="select-transition" aria-labelledby="label-transition"></div></div>
-                    </div>
-                  </details>
-                  <label id="auto-images-field" class="field flex items-start gap-2 text-xs text-ink-mid"><input id="f-auto-images" type="checkbox" class="mt-0.5" /> <span>没选图时，让 Gemini 按每句话配图<span id="auto-images-help" class="help block"></span></span></label>
-                  <div class="mt-1 border-t border-line pt-4">
-                    <div class="flex gap-2">
-                      <button id="btn-run" class="btn btn-primary btn-md flex-1">开始制作</button>
-                    </div>
-                  </div>
+                  <label class="label" for="f-lines">旁白 <span class="label-hint">一行一句，一句一个画面</span></label>
+                  <textarea id="f-lines" class="input" rows="8" placeholder="闹钟响第三遍，你还是没起来&#10;不是你懒，是天还没亮"></textarea>
+                  <p class="help">最多 8 句。会照着念，也会显示成字幕。</p>
+                </div>
+                <div id="code-editor" class="field hidden">
+                  <label class="label" for="f-code">分镜 JSON</label>
+                  <textarea id="f-code" class="input font-mono" rows="10" spellcheck="false"></textarea>
+                  <p class="help">切回表单会校验。只是数据，不执行代码。</p>
                 </div>
               </div>
             </div>
 
-            <!-- 实拍混剪、文字生成视频、商品视频：先有镜头（计费），再做成片（本机） -->
-            <div id="stock-panel" class="panel mb-4 hidden shrink-0">
-              <div class="panel-head"><h2 class="panel-title">按文案找实拍</h2><span class="badge">免费</span></div>
+            <div id="visual-panel" class="panel mb-4 shrink-0">
+              <div class="panel-head"><h2 class="panel-title">3　画面从哪来</h2></div>
               <div class="panel-body">
-                <div class="field">
-                  <label class="label" for="stock-lines">文案 <span class="label-hint">一行一句，一句一个镜头</span></label>
-                  <textarea id="stock-lines" class="input" rows="7" placeholder="闹钟响第三遍，你还是没起来&#10;不是你懒，是天还没亮"></textarea>
-                  <p class="help">最多 8 句，每句不超过 40 字。找好的镜头会出现在下面「做成片」，可以逐个看、逐个换。</p>
+                <div class="grid grid-cols-2 gap-2" role="radiogroup" aria-label="画面来源">
+                  <button id="visual-ai" type="button" class="provider-option" role="radio" aria-checked="false"><span class="block text-sm font-medium text-ink">AI 配图</span><span class="mt-0.5 block text-2xs text-ink-lo">每句画一张，约 0.03 美元</span></button>
+                  <button id="visual-stock" type="button" class="provider-option" role="radio" aria-checked="false"><span class="block text-sm font-medium text-ink">实拍视频</span><span class="mt-0.5 block text-2xs text-ink-lo">从 Pexels 找，免费</span></button>
+                  <button id="visual-shot" type="button" class="provider-option" role="radio" aria-checked="false"><span class="block text-sm font-medium text-ink">AI 视频</span><span class="mt-0.5 block text-2xs text-ink-lo">每秒约 0.07 美元</span></button>
+                  <button id="visual-own" type="button" class="provider-option" role="radio" aria-checked="false"><span class="block text-sm font-medium text-ink">我的图片</span><span class="mt-0.5 block text-2xs text-ink-lo">自己导入，免费</span></button>
                 </div>
-                <div class="field"><span class="label" id="label-stock-ratio">画幅</span><div id="select-stock-ratio" aria-labelledby="label-stock-ratio"></div></div>
-                <button id="btn-stock" class="btn btn-primary btn-md w-full" type="button">找实拍素材</button>
-                <p class="help mt-2">视频素材由 <button id="btn-pexels" class="underline" type="button">Pexels</button> 提供。文案会用来想搜索词，发给写稿用的模型服务。</p>
+                <p id="visual-note" class="help mt-2" role="status"></p>
+                <button id="visual-setup" class="btn btn-secondary btn-sm mt-2 hidden" type="button">去填 Key</button>
               </div>
             </div>
 
+            <div id="asset-panel" class="panel mb-4 shrink-0">
+              <div class="panel-head">
+                <h2 class="panel-title">素材</h2>
+                <button id="btn-pick-images-2" class="btn btn-ghost btn-sm" type="button">＋ 导入图片</button>
+              </div>
+              <div class="panel-body">
+                <div id="product-asset-grid" class="grid grid-cols-3 gap-2"></div>
+                <p id="product-asset-empty" class="text-2xs leading-relaxed text-ink-lo">
+                  还没有素材。先导入图片。
+                </p>
+                <p id="product-asset-help" class="help"></p>
+              </div>
+            </div>
+            <div id="clip-image-form" class="panel mb-4 shrink-0">
+              <div class="panel-head"><h2 class="panel-title">版式和声音</h2><span id="layout-badge" class="badge">—</span></div>
+              <div class="panel-body">
+                <div class="grid grid-cols-2 gap-3">
+                  <div id="look-field" class="field"><span class="label" id="label-look">版式</span><div id="select-look" aria-labelledby="label-look"></div></div>
+                  <div id="style-field" class="field"><span class="label" id="label-style">画面风格</span><div id="select-style" aria-labelledby="label-style"></div></div>
+                  <div id="ratio-field" class="field"><span class="label" id="label-ratio">画幅</span><div id="select-ratio" aria-labelledby="label-ratio"></div></div>
+                  <div class="field"><span class="label" id="label-voice">配音</span><div id="select-voice" aria-labelledby="label-voice"></div></div>
+                  <div class="field"><span class="label" id="label-bgm">背景音乐</span><div id="select-bgm" aria-labelledby="label-bgm"></div></div>
+                </div>
+                <details class="border-t border-line pt-3">
+                  <summary class="cursor-pointer text-xs font-medium text-ink-mid">更多设置</summary>
+                  <div class="mt-3 grid grid-cols-2 gap-3">
+                    <div class="field"><label class="label" for="f-subtitle">副标题</label><input id="f-subtitle" class="input input-md" maxlength="40" /></div>
+                    <div id="talk-fields" class="field"><label class="label" for="f-source">出处</label><input id="f-source" class="input input-md" maxlength="60" placeholder="例如：《史记》" /></div>
+                    <div class="field"><label class="label" for="f-pause">句间停顿（秒）</label><input id="f-pause" type="number" class="input input-md" min="0" max="2" step="0.05" value="0.4" /></div>
+                    <div class="field"><span class="label" id="label-motion">画面运动</span><div id="select-motion" aria-labelledby="label-motion"></div></div>
+                    <div class="field"><span class="label" id="label-transition">镜间转场</span><div id="select-transition" aria-labelledby="label-transition"></div></div>
+                  </div>
+                  <p class="help mb-3">背景音乐：点右上角「导入素材」选音频，就会出现在上面。</p>
+                  <div role="group" aria-label="文案编辑方式" class="flex gap-2">
+                    <button id="mode-form" class="btn btn-secondary btn-sm" type="button" aria-pressed="true">表单</button>
+                    <button id="mode-code" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">分镜代码</button>
+                  </div>
+                </details>
+              </div>
+            </div>
+
+            <!-- 商品视频：先出镜头（计费），再做成片（本机） -->
             <div id="clip-product-form" class="hidden">
               <div id="shot-panel" class="panel mb-4 shrink-0">
                 <div class="panel-head"><h2 class="panel-title">生成镜头</h2><span id="shot-cost" class="badge">占用 H3 额度</span></div>
@@ -365,9 +330,9 @@
               </div>
             </div>
 
-            <!-- 合成前先看画面：只列自动配的图 -->
+            <!-- 合成前先看画面 -->
             <div id="line-images-panel" class="panel mb-4 hidden shrink-0">
-              <div class="panel-head"><h2 class="panel-title">逐句看画面</h2><span class="badge">合成前确认</span></div>
+              <div class="panel-head"><h2 class="panel-title">4　逐句看画面</h2><span class="badge">不合适就换</span></div>
               <div id="line-images-list" class="panel-body flex flex-col gap-3"></div>
             </div>
             <div id="check-panel" class="panel mb-4 hidden shrink-0" role="status" aria-live="polite">
@@ -385,6 +350,7 @@
             <div class="sticky bottom-0 z-10 -mx-5 mt-auto flex shrink-0 items-center gap-3 border-t border-line bg-surface px-5 py-3">
               <p id="run-hint" class="min-w-0 flex-1 text-2xs leading-relaxed text-ink-lo" role="status" aria-live="polite"></p>
               <button id="btn-cancel" class="btn btn-danger btn-sm hidden" type="button">取消</button>
+              <button id="btn-run" class="btn btn-primary btn-md shrink-0" type="button">下一步</button>
             </div>
             </section>
           </div>

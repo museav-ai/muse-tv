@@ -75,7 +75,7 @@ func TestStockClipsToFilm(t *testing.T) {
 		}
 		return extraString(a, "stockId")
 	}
-	ids := e.StockClipsFor(p.ID, "9:16", lines)
+	ids := e.LineClipsFor(p.ID, clipFromStock, "9:16", lines)
 	if stockID(ids[0]) != "13" || stockID(ids[1]) != "14" {
 		t.Fatalf("该跳过太短、太糊和下不来的，且不重复：%s %s", stockID(ids[0]), stockID(ids[1]))
 	}

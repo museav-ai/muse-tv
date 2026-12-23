@@ -27,6 +27,7 @@ const (
 	geminiImageModel = "gemini-nano-banana-3"
 	geminiVideoModel = "gemini-omni-1.2-flash"
 	geminiTextModel  = "gemini-flash-latest"
+	geminiVideoUSD   = 0.07 // 720p 每秒官方价，只用来估算
 	geminiMinSecs    = 3
 	geminiMaxSecs    = 15
 	geminiMaxBody    = 256 << 20
@@ -250,6 +251,10 @@ type TextShotInput struct {
 	Action    string
 	Ratio     string
 	Duration  int
+	// Line 非空表示这是给某句旁白配的画面，按这句话能找回来。
+	Line string
+	// StepID、StepLabel 一条任务里出好几个镜头时区分步骤。
+	StepID, StepLabel string
 }
 
 // MakeTextShot 文字生成镜头（联网计费，不自动重试）。
@@ -275,7 +280,7 @@ func (e *Engine) MakeTextShot(ctx context.Context, input TextShotInput, progress
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	step := Step{ID: "video", Label: "生成镜头", Status: "running", Origin: "cloud-paid", Engine: geminiVideoModel,
+	step := Step{ID: firstNonEmpty(input.StepID, "video"), Label: firstNonEmpty(input.StepLabel, "生成镜头"), Status: "running", Origin: "cloud-paid", Engine: geminiVideoModel,
 		Detail: fmt.Sprintf("%d 秒 · %s · 720p", input.Duration, input.Ratio)}
 	report(step)
 	progress("Gemini 正在生成镜头，通常一分钟左右")
@@ -285,9 +290,13 @@ func (e *Engine) MakeTextShot(ctx context.Context, input TextShotInput, progress
 	})
 	var asset *Asset
 	if err == nil {
-		asset, err = e.store.AddAsset(input.ProjectID, "镜头-"+truncate(action, 18)+".mp4", mimeOrVideo(mime), data, map[string]any{
+		extra := map[string]any{
 			"source": "Gemini", "origin": "cloud", "engine": "Gemini · " + geminiVideoModel, "model": geminiVideoModel,
-			"duration": input.Duration, "ratio": input.Ratio, "prompt": action, "script": action})
+			"duration": input.Duration, "ratio": input.Ratio, "prompt": action, "script": action}
+		if input.Line != "" {
+			extra["clipLine"], extra["clipFrom"] = input.Line, clipFromAI
+		}
+		asset, err = e.store.AddAsset(input.ProjectID, "镜头-"+truncate(firstNonEmpty(input.Line, action), 18)+".mp4", mimeOrVideo(mime), data, extra)
 	}
 	if err != nil {
 		step.Status, step.Error = "failed", Redact(err.Error())
@@ -300,4 +309,39 @@ func (e *Engine) MakeTextShot(ctx context.Context, input TextShotInput, progress
 	step.Status, step.AssetID = "done", asset.ID
 	report(step)
 	return asset, nil
+}
+
+// MakeLineShots 给每句旁白生成一个镜头（按秒计费）。做过的直接用；
+// 中途失败时已经出来的都留着，再点一次只补缺的。
+func (e *Engine) MakeLineShots(ctx context.Context, projectID, ratio string, lines []string, redo bool, progress ProgressFunc, report func(Step)) (string, error) {
+	if len(lines) == 0 || len(lines) > productFilmMaxClips {
+		return "", fmt.Errorf("请写 1–%d 句文案", productFilmMaxClips)
+	}
+	ids := make([]string, len(lines))
+	if !redo {
+		ids = e.LineClipsFor(projectID, clipFromAI, ratio, lines)
+	}
+	for i, line := range lines {
+		if ids[i] != "" {
+			continue
+		}
+		asset, err := e.MakeTextShot(ctx, TextShotInput{ProjectID: projectID, Ratio: ratio, Line: line, Duration: lineShotSeconds(line),
+			StepID: fmt.Sprintf("shot-%d", i), StepLabel: fmt.Sprintf("生成画面 %d/%d", i+1, len(lines)),
+			Action: "为短视频的一句旁白拍一个写实镜头：主体明确，有自然的动作，镜头平稳，不要有人对着镜头说话。这句旁白是：" + line,
+		}, func(string) { progress(fmt.Sprintf("Gemini 正在生成第 %d/%d 句的画面…", i+1, len(lines))) }, report)
+		if err != nil {
+			if errors.Is(err, ErrCanceled) {
+				return "", err
+			}
+			return "", fmt.Errorf("第 %d 句：%w", i+1, err)
+		}
+		ids[i] = asset.ID
+	}
+	return ids[0], nil
+}
+
+// lineShotSeconds 念完这句要几秒，就生成几秒：多一秒就多花一秒的钱。
+func lineShotSeconds(line string) int {
+	secs := int(float64(utf8.RuneCountInString(line))/speechRunesPerSec + 2.5)
+	return max(geminiMinSecs, min(geminiMaxSecs, secs))
 }

@@ -100,14 +100,15 @@ func TestTextShot(t *testing.T) {
 		t.Fatal(err)
 	}
 	fail := false
+	var paid0 atomic.Int32 // 每次内容不同，避免被去重
 	paid := fakeGemini(t, e, func(body map[string]any) (int, any) {
 		if fail {
 			return 500, map[string]any{}
 		}
-		if f := body["response_format"].(map[string]any); f["duration"] != "5s" || f["aspect_ratio"] != "9:16" || body["store"] != false {
+		if f := body["response_format"].(map[string]any); (f["duration"] != "5s" && f["duration"] != "4s") || f["aspect_ratio"] != "9:16" || body["store"] != false {
 			t.Errorf("请求不对：%v", body)
 		}
-		return 200, geminiReply("video", "video/mp4", append(data, 0))
+		return 200, geminiReply("video", "video/mp4", append(append([]byte{}, data...), byte(paid0.Add(1))))
 	})
 	shoot := func(secs int) (*Asset, error) {
 		return e.MakeTextShot(context.Background(), TextShotInput{ProjectID: p.ID, Action: "小巷", Ratio: "9:16", Duration: secs}, func(string) {}, func(Step) {})
@@ -123,6 +124,16 @@ func TestTextShot(t *testing.T) {
 	}
 	if a, err := shoot(5); err != nil || a.MIME != "video/mp4" {
 		t.Fatalf("%v %v", a, err)
+	}
+	paidBefore := paid.Load()
+	quiet := func(string) {}
+	for range 2 { // 第二次应当全部复用，不再付钱
+		if _, err := e.MakeLineShots(context.Background(), p.ID, "9:16", []string{"十个字的一句旁白文案"}, false, quiet, func(Step) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if paid.Load() != paidBefore+1 {
+		t.Fatalf("同一句话重复付钱：%d 次", paid.Load()-paidBefore)
 	}
 	fail = true
 	before := paid.Load()

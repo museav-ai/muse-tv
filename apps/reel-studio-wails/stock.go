@@ -164,12 +164,18 @@ func (e *Engine) stockQueries(ctx context.Context, lines []string) []string {
 
 func extraString(a *Asset, key string) string { v, _ := a.GetExtra(key); return strOr(v, "") }
 
-// StockClipsFor 按句子顺序返回已经找好的实拍镜头，没有的留空串。只读。
-func (e *Engine) StockClipsFor(projectID, ratio string, lines []string) []string {
+// 画面镜头的两种来源。
+const (
+	clipFromStock = "stock"
+	clipFromAI    = "ai"
+)
+
+// LineClipsFor 按句子顺序返回某种来源已经备好的镜头，没有的留空串。只读。
+func (e *Engine) LineClipsFor(projectID, from, ratio string, lines []string) []string {
 	out, at := make([]string, len(lines)), make([]string, len(lines))
 	for _, a := range e.ListAssets(projectID) {
 		for i, line := range lines {
-			if extraString(a, "stockLine") == line && extraString(a, "ratio") == ratio && a.CreatedAt >= at[i] {
+			if extraString(a, "clipLine") == line && extraString(a, "clipFrom") == from && extraString(a, "ratio") == ratio && a.CreatedAt >= at[i] {
 				out[i], at[i] = a.ID, a.CreatedAt
 			}
 		}
@@ -194,7 +200,7 @@ func (e *Engine) FindStockClips(ctx context.Context, projectID, ratio string, li
 	}
 	ids := make([]string, len(lines))
 	if !redo {
-		ids = e.StockClipsFor(projectID, ratio, lines)
+		ids = e.LineClipsFor(projectID, clipFromStock, ratio, lines)
 	}
 	used := map[string]bool{}
 	for _, a := range e.ListAssets(projectID) {
@@ -253,7 +259,7 @@ func (e *Engine) findStockClip(ctx context.Context, key, projectID, ratio, line,
 		}
 		used[id] = true
 		asset, err := e.store.AddAsset(projectID, "实拍-"+truncate(line, 18)+".mp4", "video/mp4", data, map[string]any{
-			"source": "Pexels", "origin": "import", "engine": "Pexels 实拍", "stockId": id, "stockLine": line, "stockQuery": query,
+			"source": "Pexels", "origin": "import", "engine": "Pexels 实拍", "stockId": id, "clipLine": line, "stockQuery": query, "clipFrom": clipFromStock,
 			"ratio": ratio, "duration": v.Duration, "author": v.User.Name, "sourcePage": v.URL})
 		if err != nil {
 			return "", err

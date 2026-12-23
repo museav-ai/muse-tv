@@ -29,6 +29,7 @@ const (
 	productFilmMaxClips  = 8
 	productFilmLineMax   = 40
 	productEndCardSecs   = 2.0
+	lineClipHoldMax      = 3.0 // 画面比旁白短时，最多定格几秒
 )
 
 // ProductShotInput 出一个商品镜头。
@@ -321,8 +322,8 @@ func (e *Engine) MakeProductFilm(ctx context.Context, input ProductFilmInput, pr
 		if durations[i], err = videoStreamDuration(ctx, clips[i]); err != nil || durations[i] <= 0 {
 			return nil, fmt.Errorf("读不出第 %d 个镜头的时长", i+1)
 		}
-		// 实拍素材常有十几秒，整段放会拖沓：有旁白就跟着旁白走，没有就只留几秒。
-		if stock[i] = extraString(asset, "stockId") != ""; stock[i] && !(input.Narrate && lines[i] != "") {
+		// 按句子备的画面往往比旁白长，整段放会拖沓：有旁白就跟着旁白走，没有就只留几秒。
+		if stock[i] = extraString(asset, "clipLine") != ""; stock[i] && !(input.Narrate && lines[i] != "") {
 			durations[i] = min(durations[i], stockIdleSecs)
 		}
 	}
@@ -377,6 +378,10 @@ func (e *Engine) MakeProductFilm(ctx context.Context, input ProductFilmInput, pr
 					return err
 				}
 				need := narrationLength([]float64{d}) + episodeTailMargin
+				// 按句子备的画面短一点点，就停在最后一帧等念完，不让整条白做。
+				if stock[i] && need > durations[i] && need-durations[i] <= lineClipHoldMax {
+					durations[i] = need
+				}
 				if need > durations[i] {
 					return fmt.Errorf("第 %d 个镜头的旁白要 %.1f 秒，镜头只有 %.1f 秒；请删短文案", i+1, need, durations[i])
 				}
@@ -554,7 +559,7 @@ func fitClip(ctx context.Context, clip, overlay, out string, duration float64, l
 		filter += ";[base][1:v]overlay=0:0[capped]"
 		last = "[capped]"
 	}
-	filter += ";" + last + "fps=30,format=yuv420p[v]"
+	filter += ";" + last + fmt.Sprintf("fps=30,tpad=stop_mode=clone:stop_duration=%g,format=yuv420p[v]", lineClipHoldMax)
 	args = append(args, "-filter_complex", filter, "-map", "[v]", "-an", "-t", secs(duration),
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "14", out)
 	return runFfmpeg(ctx, args)

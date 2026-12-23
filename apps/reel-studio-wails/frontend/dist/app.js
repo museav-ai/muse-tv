@@ -24,7 +24,12 @@
     clipMode: 'image',
     talkStyle: 'paper',
     hasGemini: false,
-    autoPicked: '',
+    // 主流程的画面来源：ai 配图 / stock 实拍 / shot AI 视频 / own 自己的图
+    visual: '',
+    visualChosen: false,
+    visualIds: [],
+    acceptedCopy: '',
+    hasPexels: false,
     bgmId: '',
     audios: [],
     filmClips: [],
@@ -175,7 +180,6 @@
             setRatio(value)
           },
         })
-        selects.stockRatio = window.ReelSelect.create($('select-stock-ratio'), { items: layoutItems(), value: state.ratio, onChange: setRatio })
         selects.pvRatio = window.ReelSelect.create($('select-pv-ratio'), {
           items: layoutItems(),
           value: state.ratio,
@@ -360,13 +364,7 @@
     $('f-title').addEventListener('input', paintStage)
     $('f-subtitle').addEventListener('input', paintStage)
     $('f-lines').addEventListener('input', function () {
-      // 自动配的图跟着句子走：文案一改就放掉，下次制作时重新对，没改的句子沿用原图
-      if (state.autoPicked && state.autoPicked === state.pickedImages.join()) {
-        state.pickedImages = []
-        state.autoPicked = ''
-        renderAssets()
-        renderLineImages()
-      }
+      refreshVisualsSoon()
       paintLineCount()
       paintStage()
     })
@@ -444,7 +442,6 @@
     $('f-title').value = plan.title
     $('f-subtitle').value = plan.subtitle
     $('f-lines').value = plan.lines.join('\n')
-    $('stock-lines').value = plan.lines.join('\n')
     // 让依赖文案的部分（字数、自动配图）一起更新
     $('f-lines').dispatchEvent(new Event('input'))
     state.ratio = plan.ratio
@@ -470,9 +467,6 @@
         var lines = splitLines($('f-lines').value)
         lines[0] = text
         $('f-lines').value = lines.join('\n')
-        var stockLines = splitLines($('stock-lines').value)
-        stockLines[0] = text
-        $('stock-lines').value = stockLines.join('\n')
         $('f-lines').dispatchEvent(new Event('input'))
       })
       box.appendChild(button)
@@ -1654,9 +1648,9 @@
     })[0]
     if (!channel) return
     var map = {
-      'local-offline': '本机离线合成，不联网、不花钱',
-      'cloud-paid': '云端合成，会联网并按该渠道计费',
-      'free-online': '免费在线合成，会联网',
+      'local-offline': '配音在本机做，不花钱',
+      'cloud-paid': '配音走云端，按该渠道计费',
+      'free-online': '配音免费，需要联网',
     }
     $('run-hint').textContent = channel.ready ? (map[channel.origin] || channel.origin || '') : (channel.note || '该语音通道暂不可用')
     $('run-hint').classList.remove('help-error')
@@ -1932,11 +1926,13 @@
   function renderVideos() {
     var list = $('video-list')
     clear(list)
-    if (!state.videos.length) {
+    // 逐句备的零散镜头在「逐句看画面」里，不算成片
+    var films = projectKind() === 'series' ? state.videos : state.videos.filter(function (a) { return !a.clipLine && a.source !== 'Pexels' && a.source !== 'Gemini' })
+    if (!films.length) {
       list.appendChild(el('p', 'text-2xs text-ink-lo', '还没有成片。'))
       return
     }
-    state.videos.slice().reverse().forEach(function (asset) {
+    films.slice().reverse().forEach(function (asset) {
       var button = el('button', 'project-item', asset.name || '成片')
       button.type = 'button'
       button.addEventListener('click', function () { showVideo(asset.id) })
@@ -2177,76 +2173,88 @@
 
   function paintLineCount() {
     var lines = splitLines($('f-lines').value)
-    $('lines-count').textContent = lines.length + ' / 8 行'
+    $('lines-count').textContent = lines.length + ' / 8 句'
   }
 
   // ── 跑任务 ────────────────────────────────────────────
+  function isMain() { return state.clipMode === 'image' || state.clipMode === 'talk' }
+  function usesClips() { return isMain() && (state.visual === 'stock' || state.visual === 'shot') }
+
   function submit() {
     if (state.mode === 'code') {
       try { applyPlan(validatePlan(JSON.parse($('f-code').value))) } catch (err) { fail(err); return }
     }
     var lines = splitLines($('f-lines').value)
-    if (!state.projectId) {
-      $('run-hint').textContent = '先建一个项目。'
-      $('run-hint').classList.add('help-error')
-      return
-    }
+    if (!state.projectId) return hintError('先建一个项目。')
     if (state.clipMode === 'recommendation' && !$('repo-url').value.trim()) return hintError('先填 GitHub 项目地址。', 'repo-url')
-    if (state.clipMode === 'recommendation' && !state.pickedImages.length) return hintError('先选至少一张项目画面。')
-    if (!lines.length) {
-      $('run-hint').textContent = '先写几句介绍词，一行一句。'
-      $('run-hint').classList.add('help-error')
-      $('f-lines').focus()
-      return
-    }
+    if (!lines.length) return hintError('先写几句文案，或者在最上面让 AI 帮你写。', 'f-lines')
     var channel = state.voiceChannels.filter(function (item) { return item.id === state.voiceBackend })[0]
-    if (!channel || !channel.ready) {
-      $('run-hint').textContent = channel && channel.note ? channel.note : '当前语音通道不可用。'
-      $('run-hint').classList.add('help-error')
-      return
-    }
-    $('run-hint').classList.remove('help-error')
-
+    if (!channel || !channel.ready) return hintError(channel && channel.note ? channel.note : '当前语音通道不可用。')
     var pause = Number($('f-pause').value)
-    if (!Number.isFinite(pause) || pause < 0 || pause > 2) { fail('句间停顿须在 0 到 2 秒之间。'); return }
+    if (!Number.isFinite(pause) || pause < 0 || pause > 2) return hintError('句间停顿须在 0 到 2 秒之间。', 'f-pause')
+    $('run-hint').classList.remove('help-error')
+    var projectID = state.projectId
+    refreshVisuals().then(function (ids) {
+      if (state.projectId !== projectID) return
+      // 画面没备齐就先备画面，给人看过再合成：画面不对时不会白合成一条
+      if (visualsMissing(lines, ids)) return prepareVisuals(lines)
+      compose(lines, ids, pause)
+    })
+  }
+
+  function visualsMissing(lines, ids) {
+    return isMain() && state.visual !== 'own' && (!lines.length || ids.length !== lines.length || !ids.every(Boolean))
+  }
+
+  function prepareVisuals(lines) {
+    var input = state.visual === 'ai'
+      ? { kind: 'line-images', look: state.clipMode, title: $('f-title').value.trim(), ratio: lineImageRatio(), lines: lines }
+      : { kind: state.visual === 'stock' ? 'stock-clips' : 'line-shots', ratio: state.ratio, lines: lines }
+    // 配图用完整的开工检查（文案、配音、渲染一起看），免得画完图才发现做不了
+    var check = state.visual === 'ai' ? filmInput(lines, [], 0.4) : input
+    if (state.visual === 'ai') check.autoImages = true
+    checkThen(check, function () { state.acceptedCopy = copyKey(); submitJob(input) })
+  }
+
+  function copyKey() { return [state.projectId, $('f-title').value, $('f-lines').value].join('\n') }
+
+  function filmInput(lines, images, pause) {
     var layout = currentLayout()
-    var input = {
+    return {
       kind: { talk: 'talk', recommendation: 'recommendation' }[state.clipMode] || 'product',
       style: state.clipMode === 'talk' ? state.talkStyle : '',
       source: state.clipMode === 'talk' ? $('f-source').value.trim() : '',
       repoUrl: state.clipMode === 'recommendation' ? $('repo-url').value.trim() : '',
       bgmId: state.bgmId,
-      autoImages: state.clipMode !== 'recommendation' && $('f-auto-images').checked,
-      title: ($('f-title').value || '').trim(),
-      subtitle: ($('f-subtitle').value || '').trim(),
+      title: $('f-title').value.trim(),
+      subtitle: $('f-subtitle').value.trim(),
       ratio: state.ratio,
       lines: lines,
       voiceBackend: state.voiceBackend,
       template: layout ? layout.template : '',
       width: layout ? layout.width : 1080,
       height: layout ? layout.height : 1920,
-      assetIds: state.pickedImages.slice(),
+      assetIds: images,
       prompt: $('ai-prompt').value.trim(),
       planId: state.planId,
       editingMode: state.mode,
       settings: { pause: pause, motion: state.motion, transition: state.transition },
     }
-
-    checkThen(input, function () {
-      // 自动配图分两步：先出图给人看，点第二次才合成。画面不对时不会白合成一条
-      if (input.autoImages && !input.assetIds.length) {
-        input.kind = 'line-images'
-        input.look = state.clipMode
-        input.ratio = lineImageRatio()
-      }
-      submitJob(input)
-    })
   }
 
-  // 口播版式的画面框接近方形
+  function compose(lines, ids, pause) {
+    var input = usesClips()
+      ? { kind: 'product-film', title: $('f-title').value.trim() || Array.from(lines[0]).slice(0, 18).join(''), ratio: state.ratio,
+          clipIds: ids, lines: lines, captions: true, narrate: true, keepAmbient: false, bgmId: state.bgmId, voiceBackend: state.voiceBackend }
+      : filmInput(lines, isMain() && state.visual === 'ai' ? ids : state.pickedImages.slice(), pause)
+    // 备画面时已经看过同一份文案的提醒，不再问第二遍
+    checkThen(input, function () { state.acceptedCopy = copyKey(); submitJob(input) }, state.acceptedCopy === copyKey())
+  }
+
+  // 知识卡片版式的画面框接近方形
   function lineImageRatio() { return state.clipMode === 'talk' ? '1:1' : state.ratio }
 
-  function checkThen(input, go) {
+  function checkThen(input, go, accepted) {
     var projectID = state.projectId
     if (state.running) return
     $('check-panel').classList.add('hidden')
@@ -2254,6 +2262,7 @@
       if (state.projectId !== projectID) return
       items = items || []
       var blocked = items.some(function (i) { return i.level === 'block' })
+      if (!blocked && accepted) return go()
       if (!blocked && !items.some(function (i) { return i.level === 'warn' })) return go()
       var list = $('check-list')
       clear(list)
@@ -2273,38 +2282,110 @@
     }).catch(fail)
   }
 
-  function renderLineImages() {
-    var panel = $('line-images-panel')
-    var lines = splitLines($('f-lines').value)
+  var visualTimer = 0
+  function refreshVisualsSoon() {
+    window.clearTimeout(visualTimer)
+    visualTimer = window.setTimeout(refreshVisuals, 250)
+  }
+
+  // 按现在的文案查每句话的画面备好没有。画面跟着句子走，改了哪句就缺哪句
+  function refreshVisuals() {
     var projectID = state.projectId
-    var imageMode = ['image', 'talk'].indexOf(state.clipMode) >= 0
-    if (!projectID || !lines.length || !imageMode) { panel.classList.add('hidden'); return Promise.resolve([]) }
-    var title = $('f-title').value.trim()
-    return engine().LineImagesFor(projectID, lineImageRatio(), lines).then(function (ids) {
-      if (state.projectId !== projectID) return []
-      // 选的图和配图对不上（自己选过图、改过文案）就不显示，免得误导
-      var mine = ids.length && ids.every(Boolean) && ids.join() === state.pickedImages.join()
-      panel.classList.toggle('hidden', !mine)
-      var box = $('line-images-list')
-      clear(box)
-      if (mine) ids.forEach(function (id, i) {
-        var row = el('div', 'flex items-center gap-3')
-        var img = el('img', 'h-24 w-24 shrink-0 rounded object-contain')
-        img.src = '/media/' + id
-        img.alt = lines[i]
-        row.appendChild(img)
-        row.appendChild(el('p', 'min-w-0 flex-1 text-xs leading-relaxed text-ink-mid', lines[i]))
-        var again = el('button', 'btn btn-secondary btn-sm shrink-0', '换一张')
-        again.type = 'button'
-        again.title = '重新生成这一张，约 0.03 美元'
-        again.addEventListener('click', function () {
-          submitJob({ kind: 'line-images', look: state.clipMode, title: title, ratio: lineImageRatio(), lines: [lines[i]], redo: true })
-        })
-        row.appendChild(again)
-        box.appendChild(row)
-      })
+    var lines = splitLines($('f-lines').value)
+    if (!projectID || !lines.length || !isMain() || state.visual === 'own' || !state.visual) {
+      state.visualIds = []
+      paintVisuals([], [])
+      return Promise.resolve([])
+    }
+    var visual = state.visual
+    var ask = visual === 'ai'
+      ? engine().LineImagesFor(projectID, lineImageRatio(), lines)
+      : engine().LineClipsFor(projectID, visual === 'stock' ? 'stock' : 'ai', state.ratio, lines)
+    return ask.then(function (ids) {
+      ids = ids || []
+      if (state.projectId !== projectID || state.visual !== visual) return []
+      state.visualIds = ids
+      paintVisuals(lines, ids)
       return ids
     }).catch(function (err) { fail(err); return [] })
+  }
+
+  function paintVisuals(lines, ids) {
+    var some = ids.some(Boolean)
+    $('line-images-panel').classList.toggle('hidden', !some)
+    var box = $('line-images-list')
+    clear(box)
+    if (some) lines.forEach(function (line, i) {
+      var id = ids[i]
+      var row = el('div', 'flex items-center gap-3')
+      var media
+      if (!id) media = el('div', 'flex h-24 w-20 shrink-0 items-center justify-center rounded border border-line text-2xs text-ink-lo', '还没有')
+      else if (usesClips()) {
+        media = el('video', 'h-24 w-20 shrink-0 cursor-pointer rounded object-cover')
+        media.muted = true
+        media.preload = 'metadata'
+        media.src = '/media/' + id + '#t=0.5'
+        media.title = '点一下放大看'
+        media.addEventListener('click', function () { showVideo(id); $('stage-note').textContent = '第 ' + (i + 1) + ' 句的画面' })
+      } else {
+        media = el('img', 'h-24 w-20 shrink-0 cursor-pointer rounded object-cover')
+        media.src = '/media/' + id
+        media.alt = line
+        media.addEventListener('click', function () { state.selectedAsset = id; showImage() })
+      }
+      row.appendChild(media)
+      row.appendChild(el('p', 'min-w-0 flex-1 text-xs leading-relaxed text-ink-mid', (i + 1) + '. ' + line))
+      if (id) {
+        var again = el('button', 'btn btn-secondary btn-sm shrink-0', '换一个')
+        again.type = 'button'
+        again.title = { ai: '重新画这一张，约 0.03 美元', stock: '换一段实拍，免费', shot: '重新生成这一段，每秒约 0.07 美元' }[state.visual]
+        again.addEventListener('click', function () {
+          var input = { kind: { ai: 'line-images', stock: 'stock-clips', shot: 'line-shots' }[state.visual], lines: [line], redo: true,
+            ratio: state.visual === 'ai' ? lineImageRatio() : state.ratio }
+          // 重拍一段 AI 视频比较贵，先报价
+          if (state.visual === 'shot') checkThen(input, function () { submitJob(input) })
+          else submitJob(input)
+        })
+        row.appendChild(again)
+      }
+      box.appendChild(row)
+    })
+    paintRunButton(lines, ids)
+  }
+
+  function paintRunButton(lines, ids) {
+    var button = $('btn-run')
+    button.classList.toggle('hidden', state.clipMode === 'product')
+    if (state.running) { button.textContent = '制作中…'; return }
+    var missing = visualsMissing(lines, ids)
+    button.textContent = missing
+      ? (ids.some(Boolean) ? '补齐画面' : { ai: '下一步：配图', stock: '下一步：找实拍', shot: '下一步：生成画面' }[state.visual])
+      : '合成成片'
+  }
+
+  // 没选过时：能自动配图就配图，否则用自己的图
+  function defaultVisual() { return state.hasGemini ? 'ai' : 'own' }
+
+  function setVisual(value) {
+    state.visual = value
+    var clips = value === 'stock' || value === 'shot'
+    ;['ai', 'stock', 'shot', 'own'].forEach(function (v) {
+      $('visual-' + v).setAttribute('aria-checked', v === value ? 'true' : 'false')
+    })
+    var main = isMain()
+    $('asset-panel').classList.toggle('hidden', main && value !== 'own')
+    // 实拍和 AI 视频铺满全屏，不套卡片版式
+    $('look-field').classList.toggle('hidden', !main || clips)
+    $('style-field').classList.toggle('hidden', state.clipMode !== 'talk' || clips)
+    $('talk-fields').classList.toggle('hidden', state.clipMode !== 'talk' || clips)
+    $('ratio-field').classList.toggle('hidden', state.clipMode === 'talk' && !clips)
+    var need = main && ((value === 'stock' && !state.hasPexels) ? 'Pexels API Key，在 pexels.com/api 免费申请'
+      : ((value === 'ai' || value === 'shot') && !state.hasGemini) ? 'Gemini API Key，在 Google AI Studio 获取' : '')
+    $('visual-note').textContent = need ? '用这个要先填 ' + need + '。'
+      : { ai: '画好先给你看，满意再合成。', stock: '找好先给你看。视频素材由 Pexels 提供。', shot: '开始前会先报总价。', own: '点选图片，按点选顺序逐句配。' }[value] || ''
+    $('visual-setup').classList.toggle('hidden', !need)
+    $('check-panel').classList.add('hidden')
+    return refreshVisuals()
   }
 
   function submitJob(input) {
@@ -2335,8 +2416,7 @@
   ]
 
   function wireProductVideo() {
-    $('clip-mode-image').addEventListener('click', function () { setClipMode('image') })
-    ;['talk', 'recommendation', 'stock', 'text', 'product'].forEach(function (mode) {
+    ;['main', 'recommendation', 'product'].forEach(function (mode) {
       $('clip-mode-' + mode).addEventListener('click', function () { setClipMode(mode) })
     })
     $('btn-read-repo').addEventListener('click', readRepo)
@@ -2360,8 +2440,12 @@
     $('gemini-clear').addEventListener('click', function () {
       engine().ClearGeminiKey().then(refreshGemini).catch(function (err) { $('gemini-status').textContent = String(err) })
     })
-    $('btn-stock').addEventListener('click', submitStock)
-    $('btn-pexels').addEventListener('click', function () { openExternal('https://www.pexels.com') })
+    ;['ai', 'stock', 'shot', 'own'].forEach(function (v) {
+      $('visual-' + v).addEventListener('click', function () { state.visualChosen = true; setVisual(v) })
+    })
+    $('visual-setup').addEventListener('click', openAISettings)
+    $('check-close').addEventListener('click', function () { $('check-panel').classList.add('hidden'); $('run-hint').textContent = '' })
+    selects.look = window.ReelSelect.create($('select-look'), { items: LOOKS, value: state.look || 'talk', onChange: setClipMode })
     $('pexels-save').addEventListener('click', function () {
       $('pexels-save').disabled = true
       $('pexels-status').textContent = '正在验证…'
@@ -2376,58 +2460,27 @@
     })
     refreshPexels()
     refreshGemini()
-    setClipMode(state.clipMode)
+    setClipMode('main')
   }
+
+  var LOOKS = [{ value: 'talk', label: '知识卡片' }, { value: 'image', label: '全屏大图' }]
 
   function refreshPexels() {
     return engine().HasPexelsKey().then(function (has) {
+      state.hasPexels = has
       $('pexels-status').textContent = has ? '已保存在系统钥匙串。' : '还没有填。免费，每小时可以搜 200 次。'
+      if (state.visual) setVisual(state.visual)
     }).catch(fail)
   }
 
-  function submitStock() {
-    if (!state.projectId) return hintError('先建一个项目。')
-    var input = { kind: 'stock-clips', lines: splitLines($('stock-lines').value), ratio: state.ratio }
-    checkThen(input, function () { submitJob(input) })
-  }
 
   // 找好的实拍按句子顺序放进「做成片」，文案一起带过去
-  function useStockClips(job) {
-    var input = job.input
-    var projectID = state.projectId
-    var ready = input.replaceId
-      ? Promise.resolve([job.assetId])
-      : engine().StockClipsFor(projectID, input.ratio, input.lines)
-    return ready.then(function (ids) {
-      if (state.projectId !== projectID) return
-      if (input.replaceId) {
-        var at = state.filmClips.indexOf(input.replaceId)
-        if (at >= 0) state.filmClips[at] = ids[0]
-        state.filmLines[ids[0]] = input.lines[0]
-      } else {
-        state.filmClips = ids.filter(Boolean)
-        ids.forEach(function (id, i) { if (id) state.filmLines[id] = input.lines[i] })
-        $('film-narrate').checked = true
-        // 实拍自带的现场声和旁白无关，默认不要
-        $('film-ambient').checked = false
-        paintFilmOptions()
-      }
-      return loadAssets().then(function () { showVideo(ids[0]) })
-    }).then(function () {
-      $('run-hint').textContent = input.replaceId ? '换好了。' : '实拍找好了。在「做成片」里逐个看，不合适就换；都满意了再合成。'
-      $('run-hint').classList.remove('help-error')
-    }).catch(fail)
-  }
 
   function refreshGemini() {
     return engine().HasGeminiKey().then(function (has) {
       state.hasGemini = has
       $('gemini-status').textContent = has ? '已保存在系统钥匙串。' : '还没有填。密钥只存在系统钥匙串。'
-      $('f-auto-images').disabled = !has
-      $('f-auto-images').checked = has
-      $('auto-images-help').textContent = has
-        ? '占用 Gemini 额度，每张约 0.03 美元。不勾就用渐变底图，免费。'
-        : '先在右上角「AI 设置」里填 Gemini API Key。现在会用渐变底图，免费。'
+      setVisual(state.visualChosen ? state.visual : defaultVisual())
     }).catch(fail)
   }
 
@@ -2443,39 +2496,30 @@
   }
 
   function setClipMode(mode) {
+    // 旧草稿里的做法并进主流程
+    if (mode === 'stock') { mode = 'image'; state.visual = 'stock'; state.visualChosen = true }
+    if (mode === 'text') { mode = 'image'; state.visual = 'shot'; state.visualChosen = true }
+    if (mode === 'main') mode = state.look || 'talk'
     state.clipMode = mode
-    var text = mode === 'text'
-    var stock = mode === 'stock'
-    var product = mode === 'product' || text || stock
-    ;['image', 'talk', 'recommendation', 'stock', 'text', 'product'].forEach(function (m) {
-      $('clip-mode-' + m).setAttribute('aria-pressed', m === mode ? 'true' : 'false')
-    })
-    $('stock-panel').classList.toggle('hidden', !stock)
-    $('shot-panel').classList.toggle('hidden', stock)
-    $('panel-ai-plan').classList.toggle('hidden', (product && !stock) || mode === 'recommendation')
-    $('auto-images-field').classList.toggle('hidden', mode === 'recommendation')
-    $('shot-presets-field').classList.toggle('hidden', text)
-    $('shot-cost').textContent = text ? '占用 Gemini 额度' : '占用 H3 额度'
-    $('pv-duration').min = text ? 3 : 4
-    $('pv-duration-label').textContent = text ? '时长（3–15 秒）' : '时长（4–15 秒）'
-    $('shot-help').textContent = text
-      ? '不需要图片。描述会发给 Google，每点一次生成一个镜头，每秒约 0.07 美元，自带声音。'
-      : '会把选中的商品图上传到 MUSE AV。每点一次生成一个镜头、扣一次额度，通常要几分钟。'
-    $('check-panel').classList.add('hidden')
-    renderLineImages()
-    $('repo-fields').classList.toggle('hidden', mode !== 'recommendation')
-    $('talk-fields').classList.toggle('hidden', mode !== 'talk')
-    // 口播版式只有竖版
-    $('ratio-field').classList.toggle('hidden', mode === 'talk')
+    var product = mode === 'product'
+    var main = isMain()
+    if (main) {
+      state.look = mode
+      if (selects.look) selects.look.setItems(LOOKS, mode)
+    }
+    $('clip-mode-main').setAttribute('aria-pressed', main ? 'true' : 'false')
+    $('clip-mode-product').setAttribute('aria-pressed', product ? 'true' : 'false')
+    $('clip-mode-recommendation').setAttribute('aria-pressed', mode === 'recommendation' ? 'true' : 'false')
+    $('panel-ai-plan').classList.toggle('hidden', !main)
+    $('visual-panel').classList.toggle('hidden', !main)
+    $('copy-panel').classList.toggle('hidden', product)
     $('clip-image-form').classList.toggle('hidden', product)
     $('clip-product-form').classList.toggle('hidden', !product)
-    $('product-asset-help').textContent = text || stock
-      ? '这种做法不用选图。'
-      : product
+    $('repo-fields').classList.toggle('hidden', mode !== 'recommendation')
+    $('product-asset-help').textContent = product
       ? '选同一款商品的图，最多 9 张。要演示开盖这类动作，把打开后的样子也选上。'
-      : mode === 'recommendation'
-        ? '至少选一张项目画面，按点选顺序逐句配图。'
-        : '按点选顺序逐句配图，图不够就循环用。没有图也能做。'
+      : mode === 'recommendation' ? '至少选一张项目画面，按点选顺序逐句配图。' : '按点选顺序逐句配图，图不够就循环用。'
+    return setVisual(state.visualChosen ? state.visual : defaultVisual())
   }
 
   function readRepo() {
@@ -2515,7 +2559,7 @@
   function syncRatioSelects() {
     if (selects.ratio) selects.ratio.setItems(layoutItems(), state.ratio)
     if (selects.pvRatio) selects.pvRatio.setItems(layoutItems(), state.ratio)
-    if (selects.stockRatio) selects.stockRatio.setItems(layoutItems(), state.ratio)
+    refreshVisualsSoon()
   }
 
   function setVoice(value) {
@@ -2531,7 +2575,6 @@
     else state.pickedImages.push(id)
     state.selectedAsset = at >= 0 ? (state.pickedImages[0] || '') : id
     renderAssets()
-    renderLineImages()
     if (state.clipMode === 'product' && state.selectedAsset) showImage()
     else paintStage()
   }
@@ -2544,18 +2587,13 @@
 
   function submitShotJob() {
     if (!state.projectId) return hintError('先建一个项目。')
-    var text = state.clipMode === 'text'
-    if (text && !state.hasGemini) return hintError('先在右上角「AI 设置」里填 Gemini API Key。', 'btn-ai-settings')
-    if (!text && !state.pickedImages.length) return hintError('先选至少一张商品图；没有图，就用「文字生成视频」。')
-    if (!text && state.pickedImages.length > 9) return hintError('商品图最多选 9 张。')
+    if (!state.pickedImages.length) return hintError('先选至少一张商品图。')
+    if (state.pickedImages.length > 9) return hintError('商品图最多选 9 张。')
     var action = $('pv-action').value.trim()
     if (!action) return hintError('先写镜头描述，或点一个镜头类型。', 'pv-action')
     var duration = Number($('pv-duration').value)
-    var min = text ? 3 : 4
-    if (!Number.isInteger(duration) || duration < min || duration > 15) return hintError('时长须是 ' + min + ' 到 15 的整数秒。', 'pv-duration')
-    var input = text
-      ? { kind: 'text-shot', action: action, ratio: state.ratio, duration: duration }
-      : { kind: 'product-shot', assetIds: state.pickedImages.slice(), action: action, ratio: state.ratio, duration: duration }
+    if (!Number.isInteger(duration) || duration < 4 || duration > 15) return hintError('时长须是 4 到 15 的整数秒。', 'pv-duration')
+    var input = { kind: 'product-shot', assetIds: state.pickedImages.slice(), action: action, ratio: state.ratio, duration: duration }
     checkThen(input, function () { submitJob(input) })
   }
 
@@ -2597,14 +2635,6 @@
       view.setAttribute('aria-label', '查看' + name)
       view.addEventListener('click', function () { showVideo(asset.id); $('stage-note').textContent = asset.source === 'Pexels' ? '实拍 · ' + (asset.author || '') + ' / Pexels' : '镜头' })
       head.appendChild(view)
-      if (order >= 0 && asset.stockLine) {
-        var swap = el('button', 'btn btn-secondary btn-sm', '换一个')
-        swap.type = 'button'
-        swap.addEventListener('click', function () {
-          submitJob({ kind: 'stock-clips', lines: [asset.stockLine], ratio: asset.ratio, redo: true, replaceId: asset.id })
-        })
-        head.appendChild(swap)
-      }
       row.appendChild(head)
       if (order >= 0) {
         var line = el('input', 'input input-md mt-2')
@@ -2653,11 +2683,11 @@
     })
   }
 
-  var PRODUCT_FIELDS = { 'pv-action': '', 'pv-duration': '8', 'film-end-title': '', 'film-end-offer': '', 'film-end-footer': '', 'f-source': '', 'repo-url': '', 'stock-lines': '' }
+  var PRODUCT_FIELDS = { 'pv-action': '', 'pv-duration': '8', 'film-end-title': '', 'film-end-offer': '', 'film-end-footer': '', 'f-source': '', 'repo-url': '' }
   var PRODUCT_CHECKS = { 'film-captions': true, 'film-narrate': false, 'film-ambient': true, 'film-end': false }
 
   function productDraft() {
-    var draft = { style: state.talkStyle, bgm: state.bgmId, mode: state.clipMode, picked: state.pickedImages.slice(), clips: state.filmClips.slice(), lines: state.filmLines, fields: {}, checks: {} }
+    var draft = { style: state.talkStyle, bgm: state.bgmId, mode: state.clipMode, visual: state.visual, visualChosen: state.visualChosen, picked: state.pickedImages.slice(), clips: state.filmClips.slice(), lines: state.filmLines, fields: {}, checks: {} }
     Object.keys(PRODUCT_FIELDS).forEach(function (id) { draft.fields[id] = $(id).value })
     Object.keys(PRODUCT_CHECKS).forEach(function (id) { draft.checks[id] = $(id).checked })
     return draft
@@ -2676,7 +2706,9 @@
     Object.keys(PRODUCT_FIELDS).forEach(function (id) { $(id).value = fields[id] === undefined ? PRODUCT_FIELDS[id] : fields[id] })
     Object.keys(PRODUCT_CHECKS).forEach(function (id) { $(id).checked = checks[id] === undefined ? PRODUCT_CHECKS[id] : checks[id] })
     paintFilmOptions()
-    setClipMode(draft.mode || 'image')
+    state.visualChosen = !!draft.visualChosen
+    state.visual = draft.visual || ''
+    setClipMode(draft.mode || 'talk')
   }
 
   function cancel() {
@@ -2692,7 +2724,7 @@
     $('btn-film').disabled = running
     $('btn-run').disabled = running
     $('btn-generate-plan').disabled = running
-    $('btn-run').textContent = running ? '制作中…' : '开始制作'
+    paintRunButton(splitLines($('f-lines').value), state.visualIds)
     $('btn-cancel').classList.toggle('hidden', !running)
   }
 
@@ -2740,21 +2772,13 @@
         $('f-code').value = JSON.stringify(plan, null, 2)
         setMode('form')
         renderScriptExtras(plan)
-        $('run-hint').textContent = '稿子写好了。看一遍，改顺口了再点「开始制作」。'
+        $('run-hint').textContent = '稿子写好了。看一遍，改顺口了，再选画面。'
         $('run-hint').classList.remove('help-error')
       }).catch(fail)
-    } else if (job.status === 'succeeded' && job.input && job.input.kind === 'stock-clips') {
-      useStockClips(job)
-    } else if (job.status === 'succeeded' && job.input && job.input.kind === 'line-images') {
-      var imagesProject = state.projectId
-      engine().LineImagesFor(imagesProject, lineImageRatio(), splitLines($('f-lines').value)).then(function (ids) {
-        if (state.projectId !== imagesProject) return
-        if (ids.length && ids.every(Boolean)) { state.pickedImages = ids; state.autoPicked = ids.join() }
-        state.selectedAsset = state.pickedImages[0] || ''
-        return loadAssets()
-      }).then(renderLineImages).then(function () {
+    } else if (job.status === 'succeeded' && job.input && ['line-images', 'stock-clips', 'line-shots'].indexOf(job.input.kind) >= 0) {
+      loadAssets().then(refreshVisuals).then(function () {
         $('line-images-panel').scrollIntoView({ block: 'nearest' })
-        $('run-hint').textContent = '画面好了。逐句看一遍，不合适就换一张；都满意了，再点「开始制作」合成。'
+        $('run-hint').textContent = job.input.redo ? '换好了。' : '画面好了。逐句看一遍，不合适就换；都满意了，点「合成成片」。'
         $('run-hint').classList.remove('help-error')
       }).catch(fail)
     } else if (job.status === 'succeeded' && job.assetId) {
@@ -2895,7 +2919,7 @@
     }
     state.jobs.forEach(function (job) {
       var input = job.input || {}
-      var title = { storyboard: 'AI 写稿', 'product-shot': '商品镜头', 'text-shot': '文字生成镜头', 'stock-clips': '找实拍素材', 'line-images': '按文案配图', 'product-film': '商品成片',
+      var title = { storyboard: 'AI 写稿', 'product-shot': '商品镜头', 'text-shot': '文字生成镜头', 'stock-clips': '找实拍素材', 'line-shots': 'AI 视频画面', 'line-images': '按文案配图', 'product-film': '商品成片',
         talk: '知识口播', recommendation: '项目推荐', export: '素材合成', speech: '配音', image: '图片', video: 'AI 镜头', 'voice-design': '新建音色', clone: '克隆配音' }[input.kind] || '视频制作'
       var row = el('div', 'flex items-center gap-2')
       var button = el('button', 'btn btn-ghost btn-sm min-w-0 flex-1 justify-start', title + ' · ' + (job.createdAt || '').replace('T', ' ').slice(0, 16))

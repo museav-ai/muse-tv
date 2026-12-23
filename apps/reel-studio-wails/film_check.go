@@ -79,15 +79,31 @@ func (e *Engine) CheckBeforeRun(projectID string, input map[string]any) ([]Check
 		}
 		in.ProjectID = projectID
 		return e.checkLines(c, kind, in), nil
-	case "stock-clips":
+	case "stock-clips", "line-shots":
 		lines := stringsFromAny(input["lines"])
 		secs := c.copy(lines, productFilmLineMax)
-		if !e.HasPexelsKey() {
-			c.add("流程", "block", "先在「AI 设置」里填 Pexels API Key，免费申请。")
+		ready := "每句找一段实拍，免费，找好先给你看。"
+		if kind == "stock-clips" {
+			if !e.HasPexelsKey() {
+				c.add("流程", "block", "用实拍视频，要先在「AI 设置」里填 Pexels API Key，免费申请。也可以改用 AI 配图。")
+			}
+		} else {
+			paid := 0
+			for i, id := range e.LineClipsFor(projectID, clipFromAI, strOr(input["ratio"], "9:16"), lines) {
+				if id == "" {
+					paid += lineShotSeconds(lines[i])
+				}
+			}
+			ready = fmt.Sprintf("要生成 %d 秒画面，大约 %.1f 美元。", paid, float64(paid)*geminiVideoUSD)
+			// 这是最贵的一种画面，花钱前一定让人看到总价。
+			c.add("素材", "warn", "%s不想花这笔，改用 AI 配图或实拍视频。", ready)
+			if !e.HasGeminiKey() {
+				c.add("流程", "block", "先在「AI 设置」里填 Gemini API Key。")
+			}
 		}
 		e.checkMachine(c, true)
 		return c.finish(map[string]string{"文案": fmt.Sprintf("%d 句，大约 %.0f 秒。", len(lines), secs),
-			"素材": "会按每句话找一段实拍，找好先给你看。", "流程": "可以开始，这一步免费。"}), nil
+			"素材": ready, "流程": "都准备好了。"}), nil
 	case "text-shot", "product-shot":
 		return e.checkShot(c, kind, projectID, input), nil
 	}
