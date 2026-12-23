@@ -147,63 +147,24 @@
             </div>
           </section>
 
-          <!-- 右：出来什么样 -->
-          <section class="flex min-w-0 flex-1 flex-col overflow-y-auto p-5">
-            <div class="panel mb-4 shrink-0">
-              <div class="panel-head">
-                <h2 class="panel-title">画面</h2>
-                <span id="preview-meta" class="text-2xs text-ink-lo">—</span>
-              </div>
-              <div class="panel-body">
-                <div class="flex justify-center">
-                  <div id="stage-wrap" class="relative overflow-hidden rounded-lg bg-stage shadow-stage" style="width: 420px; height: 236px">
-                    <div id="stage-canvas" class="stage-canvas mp"></div>
-                    <img id="stage-image" class="stage-video hidden" alt="选中的原始图片" />
-                    <video id="stage-video" class="stage-video hidden" controls></video>
-                    <div id="stage-youtube" class="stage-video hidden" aria-label="已发布剧集播放器"></div>
-                  </div>
-                </div>
-                <p id="stage-note" class="mt-3 text-center text-2xs text-ink-dim">画面示意 · 最终以成片为准</p>
-                <div class="mt-3 flex justify-center"><button id="btn-export" class="btn btn-secondary btn-sm hidden" type="button">导出成片</button></div>
-              </div>
-            </div>
-
-            <div class="panel mb-4 shrink-0">
-              <div class="panel-head"><h2 class="panel-title">项目成片</h2></div>
-              <div id="video-list" class="panel-body flex flex-col gap-1"></div>
-            </div>
-            <div class="panel mb-4 shrink-0">
-              <div class="panel-head"><h2 class="panel-title">生成历史</h2></div>
-              <div id="job-list" class="panel-body flex flex-col gap-1"></div>
-            </div>
-            <div class="panel shrink-0">
-              <div class="panel-head">
-                <h2 class="panel-title">制作过程</h2>
-                <span id="job-state" class="badge"></span>
-              </div>
-              <div class="panel-body">
-                <div id="job-detail" class="mb-3 whitespace-pre-wrap break-words text-2xs leading-relaxed text-ink-mid"></div>
-                <div id="steps" class="flex flex-col gap-1.5"></div>
-                <p id="steps-empty" class="text-2xs leading-relaxed text-ink-lo">
-                  提交后这里显示每一步的进度。语音在哪个通道跑、哪一步开始联网，都写在这里。
-                </p>
-              </div>
-            </div>
-          </section>
           </div>
 
           <!-- 视图二：产品短片（与短剧流程无关的另一条线） -->
           <div id="view-product" class="hidden contents" role="tabpanel" aria-labelledby="tab-product">
-            <section class="flex min-w-0 flex-1 flex-col overflow-y-auto border-r border-line p-5">
+            <section class="flex min-w-0 basis-[46%] shrink-0 flex-col overflow-y-auto border-r border-line px-5 pt-5">
             <div class="mb-4 shrink-0">
               <p class="text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-lo">MUSE · TV</p>
               <h1 class="mt-1.5 text-2xl font-semibold tracking-tight text-ink">做一条短视频</h1>
               <p class="mt-1 text-xs leading-relaxed text-ink-lo">
-                写几句文案（或让 AI 出分镜），选一个语音通道，按画幅生成成片。
+                图文短片用图片加配音，全在本机做；商品视频用商品图生成真实感镜头，会占用额度。
               </p>
+              <div class="mt-3 flex gap-2" role="group" aria-label="做法">
+                <button id="clip-mode-image" class="btn btn-secondary btn-sm" type="button" aria-pressed="true">图文短片</button>
+                <button id="clip-mode-product" class="btn btn-secondary btn-sm" type="button" aria-pressed="false">商品视频</button>
+              </div>
             </div>
 
-            <div class="panel mb-4 shrink-0">
+            <div id="panel-ai-plan" class="panel mb-4 shrink-0">
               <div class="panel-head"><h2 class="panel-title">AI 分镜</h2><span class="badge">可选</span></div>
               <div class="panel-body">
                 <label class="label" for="ai-prompt">视频生成要求</label>
@@ -221,8 +182,9 @@
               <div class="panel-body">
                 <div id="product-asset-grid" class="grid grid-cols-3 gap-2"></div>
                 <p id="product-asset-empty" class="text-2xs leading-relaxed text-ink-lo">
-                  还没有素材。导入图片后，制作时逐句配图；也可以先不传，用深色占位图出片。
+                  还没有素材。先导入图片。
                 </p>
+                <p id="product-asset-help" class="help"></p>
               </div>
             </div>
             <!-- 角色属于短剧项目（角色 标签页）；短视频不展示，保留节点供旧逻辑挂载 -->
@@ -242,10 +204,8 @@
               </div>
             </div>
 
-          </section>
-
-            <!-- 右：产品短片的文案与制作 -->
-            <section class="flex min-w-0 flex-[1.05] flex-col overflow-y-auto p-5">
+            <!-- 图文短片：文案与制作 -->
+            <div id="clip-image-form">
               <div class="panel mb-4 shrink-0">
                 <div class="panel-head">
                   <h2 class="panel-title">镜头内容</h2>
@@ -304,16 +264,114 @@
                     </div>
                   </details>
                   <div class="mt-1 border-t border-line pt-4">
-                    <p id="run-hint" class="mb-3 text-2xs leading-relaxed text-ink-lo" role="status" aria-live="polite"></p>
                     <div class="flex gap-2">
                       <button id="btn-run" class="btn btn-primary btn-md flex-1">开始制作</button>
-                      <button id="btn-cancel" class="btn btn-danger btn-md hidden">取消</button>
                     </div>
                   </div>
                 </div>
               </div>
+            </div>
+
+            <!-- 商品视频：先出镜头（计费），再做成片（本机） -->
+            <div id="clip-product-form" class="hidden">
+              <div class="panel mb-4 shrink-0">
+                <div class="panel-head"><h2 class="panel-title">生成镜头</h2><span class="badge">占用 H3 额度</span></div>
+                <div class="panel-body">
+                  <div class="field">
+                    <span class="label">拍什么</span>
+                    <div id="shot-presets" class="flex flex-wrap gap-2" role="group" aria-label="镜头类型"></div>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="pv-action">镜头描述</label>
+                    <textarea id="pv-action" class="input" rows="6" maxlength="2000" placeholder="写清楚：开头看到什么、发生什么动作、最后停在哪"></textarea>
+                    <p class="help">价格和活动文案不要写在这里，放到下面的字幕或片尾。</p>
+                  </div>
+                  <div class="grid grid-cols-2 gap-3">
+                    <div class="field"><span class="label" id="label-pv-ratio">画幅</span><div id="select-pv-ratio" aria-labelledby="label-pv-ratio"></div></div>
+                    <div class="field"><label class="label" for="pv-duration">时长（4–15 秒）</label><input id="pv-duration" type="number" class="input input-md" min="4" max="15" step="1" value="8" /></div>
+                  </div>
+                  <p class="help mb-3">会把选中的商品图上传到 MUSE AV。每点一次生成一个镜头、扣一次额度，通常要几分钟。</p>
+                  <button id="btn-shot" class="btn btn-primary btn-md w-full" type="button">生成镜头</button>
+                </div>
+              </div>
+
+              <div class="panel mb-4 shrink-0">
+                <div class="panel-head"><h2 class="panel-title">做成片</h2><span class="badge">本机 · 免费</span></div>
+                <div class="panel-body">
+                  <p id="film-empty" class="help mb-3">还没有镜头。先在上面生成一个。</p>
+                  <div id="film-clips" class="field flex flex-col gap-2"></div>
+                  <div class="field flex flex-col gap-2 text-xs text-ink-mid">
+                    <label class="flex items-center gap-2"><input id="film-captions" type="checkbox" checked /> 把文案显示成字幕</label>
+                    <label class="flex items-center gap-2"><input id="film-narrate" type="checkbox" /> 把文案念成旁白</label>
+                    <label class="flex items-center gap-2"><input id="film-ambient" type="checkbox" checked /> 保留镜头自带的声音</label>
+                    <label class="flex items-center gap-2"><input id="film-end" type="checkbox" /> 加 2 秒片尾</label>
+                  </div>
+                  <div id="film-voice-field" class="field hidden"><span class="label" id="label-film-voice">语音通道</span><div id="select-film-voice" aria-labelledby="label-film-voice"></div></div>
+                  <div id="film-end-fields" class="field hidden">
+                    <label class="label" for="film-end-title">片尾标题</label>
+                    <input id="film-end-title" class="input input-md mb-3" maxlength="24" placeholder="商品名" />
+                    <label class="label" for="film-end-offer">价格或活动 <span class="label-hint">可选</span></label>
+                    <input id="film-end-offer" class="input input-md mb-3" maxlength="24" placeholder="例如：到手价 99 元" />
+                    <label class="label" for="film-end-footer">小字 <span class="label-hint">可选</span></label>
+                    <input id="film-end-footer" class="input input-md" maxlength="40" placeholder="例如：活动截止 12 月 31 日" />
+                    <p class="help">片尾画面用上面选中的第一张商品图。</p>
+                  </div>
+                  <button id="btn-film" class="btn btn-primary btn-md w-full" type="button">合成成片</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 两种做法共用的状态与取消 -->
+            <div class="sticky bottom-0 z-10 -mx-5 mt-auto flex shrink-0 items-center gap-3 border-t border-line bg-surface px-5 py-3">
+              <p id="run-hint" class="min-w-0 flex-1 text-2xs leading-relaxed text-ink-lo" role="status" aria-live="polite"></p>
+              <button id="btn-cancel" class="btn btn-danger btn-sm hidden" type="button">取消</button>
+            </div>
             </section>
           </div>
+
+          <!-- 右：画面、成片与进度。短剧和短视频共用这一栏 -->
+          <section id="output-dock" class="flex min-w-0 flex-1 flex-col overflow-y-auto p-5">
+            <div class="panel mb-4 shrink-0">
+              <div class="panel-head">
+                <h2 class="panel-title">画面</h2>
+                <span id="preview-meta" class="text-2xs text-ink-lo">—</span>
+              </div>
+              <div class="panel-body">
+                <div class="flex justify-center">
+                  <div id="stage-wrap" class="relative overflow-hidden rounded-lg bg-stage shadow-stage" style="width: 420px; height: 236px">
+                    <div id="stage-canvas" class="stage-canvas mp"></div>
+                    <img id="stage-image" class="stage-video hidden" alt="选中的原始图片" />
+                    <video id="stage-video" class="stage-video hidden" controls></video>
+                    <div id="stage-youtube" class="stage-video hidden" aria-label="已发布剧集播放器"></div>
+                  </div>
+                </div>
+                <p id="stage-note" class="mt-3 text-center text-2xs text-ink-dim">画面示意 · 最终以成片为准</p>
+                <div class="mt-3 flex justify-center"><button id="btn-export" class="btn btn-secondary btn-sm hidden" type="button">导出成片</button></div>
+              </div>
+            </div>
+
+            <div class="panel mb-4 shrink-0">
+              <div class="panel-head"><h2 class="panel-title">项目成片</h2></div>
+              <div id="video-list" class="panel-body flex flex-col gap-1"></div>
+            </div>
+            <div class="panel mb-4 shrink-0">
+              <div class="panel-head"><h2 class="panel-title">生成历史</h2></div>
+              <div id="job-list" class="panel-body flex flex-col gap-1"></div>
+            </div>
+            <div class="panel shrink-0">
+              <div class="panel-head">
+                <h2 class="panel-title">制作过程</h2>
+                <span id="job-state" class="badge"></span>
+              </div>
+              <div class="panel-body">
+                <div id="job-detail" class="mb-3 whitespace-pre-wrap break-words text-2xs leading-relaxed text-ink-mid"></div>
+                <div id="steps" class="flex flex-col gap-1.5"></div>
+                <p id="steps-empty" class="text-2xs leading-relaxed text-ink-lo">
+                  提交后这里显示每一步的进度。语音在哪个通道跑、哪一步开始联网，都写在这里。
+                </p>
+              </div>
+            </div>
+          </section>
 
           <!-- 视图二：角色库 -->
           <section id="view-cast" class="hidden min-w-0 flex-1 flex-col overflow-y-auto p-5" role="tabpanel" aria-labelledby="tab-cast">

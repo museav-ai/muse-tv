@@ -32,6 +32,18 @@ func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text s
 			return "", err
 		}
 		return asset.ID, nil
+	case "product-shot":
+		asset, err := e.MakeProductShot(ctx, productShotInputFromMap(job.ProjectID, job.Input), progress, report)
+		if err != nil {
+			return "", err
+		}
+		return asset.ID, nil
+	case "product-film":
+		asset, err := e.MakeProductFilm(ctx, productFilmInputFromMap(job.ProjectID, job.Input), func(text string) { progress(text, nil) }, report)
+		if err != nil {
+			return "", err
+		}
+		return asset.ID, nil
 	case "character-video":
 		asset, err := e.MakeCharacterVideo(ctx, CharacterVideoInput{
 			ProjectID: job.ProjectID,

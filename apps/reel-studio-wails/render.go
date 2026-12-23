@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
@@ -79,7 +80,17 @@ type RenderOpts struct {
 	Durations  []float64
 	FPS        int
 	OnProgress func(text string, ratio float64)
+	// Transparent 截图保留透明底，用来叠在视频上。
+	Transparent bool
 }
+
+// transparentBackground 自己写参数而不用 cdp.RGBA：那个类型的 alpha 带 omitempty，
+// 传 0 会被省略，Chrome 就按默认值 1（不透明）处理，字幕层会变成一整块黑。
+type transparentBackground struct {
+	Color map[string]int `json:"color"`
+}
+
+var setTransparentBackground = cdp.Command[transparentBackground, cdp.Empty]{Method: emulation.CommandSetDefaultBackgroundColorOverride}
 
 var (
 	placeholderRe = regexp.MustCompile(`\{\{(\w+)\}\}`)
@@ -282,6 +293,11 @@ func RenderFrames(ctx context.Context, opts RenderOpts) ([]string, error) {
 
 	if _, err := chromedp.Run(tabCtx, chromedp.EmulateViewport(int64(size.Width), int64(size.Height))); err != nil {
 		return nil, fmt.Errorf("设置画布尺寸失败: %w", err)
+	}
+	if opts.Transparent {
+		if _, err := chromedp.Call(tabCtx, setTransparentBackground, transparentBackground{Color: map[string]int{"r": 0, "g": 0, "b": 0, "a": 0}}); err != nil {
+			return nil, fmt.Errorf("设置透明底失败: %w", err)
+		}
 	}
 
 	frames := make([]string, 0, len(opts.Shots))

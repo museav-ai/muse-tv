@@ -58,7 +58,8 @@ func (e *Engine) generateMinimaxSpeech(ctx context.Context, projectID, text, ton
 		return nil, fmt.Errorf("未配置 MINIMAX_API_KEY：请用密钥工具注入，或写进 ~/.reel-kit/config.json 的 minimaxApiKey")
 	}
 	if voiceID == "" {
-		return nil, fmt.Errorf("MiniMax 需要指定音色 ID")
+		// 桌面界面目前没有选音色的地方，不给默认值的话选了 MiniMax 就必然失败。
+		voiceID = "presenter_female"
 	}
 	if model == "" {
 		model = "speech-02-hd"

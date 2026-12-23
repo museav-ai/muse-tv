@@ -32,6 +32,8 @@ type Engine struct {
 	// shootOverride / sceneOverride 同为测试替身：出镜要付费调中台，测试不能真跑。
 	shootOverride func(ctx context.Context, input CharacterVideoInput) (*Asset, error)
 	sceneOverride func(ctx context.Context, workspace, sceneID string) (string, error)
+	// productShotOverride 商品镜头的测试替身，返回镜头地址；真实路径要付费。
+	productShotOverride func(ctx context.Context, prompt string, spec shotSpec, files []string) (string, error)
 }
 
 // Status 是引擎当前状态，给界面看。
