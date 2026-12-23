@@ -3110,14 +3110,29 @@
         upInstall.addEventListener('click', function () {
           var api = window.go && window.go.main && window.go.main.App
           if (!api || !api.InstallUpdate || !latestAssetUrl) return
+          // 更新会重启应用，正在做的片子会断
+          if (state.running) { if (upText) upText.textContent = '正在制作，等这条做完再更新。'; return }
           upInstall.disabled = true
-          if (upText) upText.textContent = '正在下载更新并替换应用…'
+          if (upText) upText.textContent = '正在下载，完成后会自动重启…'
           api.InstallUpdate(latestAssetUrl).catch(function (err) {
             upInstall.disabled = false
             if (upText) upText.textContent = '更新失败：' + String(err)
           })
         })
       }
+      // 打开时和之后每 6 小时自己查一次。查不到（断网）就安静跳过，不打扰
+      var quietCheck = function () {
+        var api = window.go && window.go.main && window.go.main.App
+        if (!api || !api.CheckUpdate) return
+        api.CheckUpdate().then(function (info) {
+          if (!info.update_available || !info.asset_url) return
+          upBtn.textContent = '有新版 v' + info.latest
+          upBtn.classList.add('btn-primary')
+          upBtn.classList.remove('btn-ghost')
+        }).catch(function () {})
+      }
+      window.setTimeout(quietCheck, 3000)
+      window.setInterval(quietCheck, 6 * 3600 * 1000)
     }
   })
 })()
