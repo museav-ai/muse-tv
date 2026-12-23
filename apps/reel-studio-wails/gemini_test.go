@@ -73,16 +73,22 @@ func TestLineImagesReuseAndKeepPartialResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := []string{"第一句", "第二句"}
-	if _, err := e.lineImages(context.Background(), p.ID, "题", "1:1", lines); err == nil || !strings.Contains(err.Error(), "第 2 句") {
+	if _, err := e.lineImages(context.Background(), p.ID, "题", "1:1", lines, false); err == nil || !strings.Contains(err.Error(), "第 2 句") {
 		t.Fatalf("应说清是哪一句：%v", err)
 	}
 	broken = false
-	got, err := e.lineImages(context.Background(), p.ID, "题", "1:1", lines)
+	got, err := e.lineImages(context.Background(), p.ID, "题", "1:1", lines, false)
 	if err != nil || len(got) != 2 || got[0] == nil || got[1] == nil {
 		t.Fatalf("%v %v", got, err)
 	}
 	if paid.Load() != 3 {
 		t.Fatalf("已配好的第一句不该再付钱，共请求 %d 次", paid.Load())
+	}
+	if ids := e.LineImagesFor(p.ID, "1:1", []string{"第二句", "没配过"}); ids[0] != got[1].ID || ids[1] != "" {
+		t.Fatalf("配图没有对上句子：%v", ids)
+	}
+	if _, err := e.lineImages(context.Background(), p.ID, "题", "1:1", lines[:1], true); err != nil || paid.Load() != 4 {
+		t.Fatalf("换一张应当重新出图：%v，请求 %d 次", err, paid.Load())
 	}
 }
 

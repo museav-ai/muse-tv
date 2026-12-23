@@ -155,7 +155,7 @@ var (
 	mdImage  = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
 	mdLink   = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
 	mdMark   = regexp.MustCompile("[*`#]")
-	imgPath  = regexp.MustCompile(`(?i)(showcase|screenshots?|preview|images).*\.(png|jpe?g|webp)$`)
+	imgPath  = regexp.MustCompile(`(?i)(showcase|screenshots?|preview|images|docs/|webui|demo).*\.(png|jpe?g|webp)$`)
 )
 
 // draftSentence 去掉 Markdown 标记，取第一句，最长 80 字。

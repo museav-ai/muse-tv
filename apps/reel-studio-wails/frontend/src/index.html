@@ -346,6 +346,22 @@
               </div>
             </div>
 
+            <!-- 合成前先看画面：只列自动配的图 -->
+            <div id="line-images-panel" class="panel mb-4 hidden shrink-0">
+              <div class="panel-head"><h2 class="panel-title">逐句看画面</h2><span class="badge">合成前确认</span></div>
+              <div id="line-images-list" class="panel-body flex flex-col gap-3"></div>
+            </div>
+            <div id="check-panel" class="panel mb-4 hidden shrink-0" role="status" aria-live="polite">
+              <div class="panel-head"><h2 class="panel-title">开工前检查</h2></div>
+              <div class="panel-body">
+                <ul id="check-list" class="flex flex-col gap-2 text-xs leading-relaxed text-ink-mid"></ul>
+                <div class="mt-3 flex gap-2">
+                  <button id="check-go" class="btn btn-secondary btn-sm" type="button">不改了，继续制作</button>
+                  <button id="check-close" class="btn btn-ghost btn-sm" type="button">回去改</button>
+                </div>
+              </div>
+            </div>
+
             <!-- 两种做法共用的状态与取消 -->
             <div class="sticky bottom-0 z-10 -mx-5 mt-auto flex shrink-0 items-center gap-3 border-t border-line bg-surface px-5 py-3">
               <p id="run-hint" class="min-w-0 flex-1 text-2xs leading-relaxed text-ink-lo" role="status" aria-live="polite"></p>

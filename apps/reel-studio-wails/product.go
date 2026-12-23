@@ -223,7 +223,7 @@ func (e *Engine) MakeProductVideo(ctx context.Context, input ProductInput, progr
 			if look.kind == "talk" {
 				imageRatio = "1:1"
 			}
-			assets, err := e.lineImages(ctx, input.ProjectID, input.Title, imageRatio, lines)
+			assets, err := e.lineImages(ctx, input.ProjectID, input.Title, imageRatio, lines, false)
 			for _, a := range assets {
 				images = append(images, e.store.Path(a))
 			}

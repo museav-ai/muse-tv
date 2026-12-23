@@ -33,6 +33,11 @@ func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text s
 		if err != nil {
 			return "", err
 		}
+		reportRatio := input.Ratio
+		if kind == "talk" {
+			reportRatio = "9:16"
+		}
+		e.reportFilmCheck(ctx, asset, reportRatio, true, report)
 		return asset.ID, nil
 	case "product-shot":
 		asset, err := e.MakeProductShot(ctx, productShotInputFromMap(job.ProjectID, job.Input), progress, report)
@@ -40,6 +45,23 @@ func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text s
 			return "", err
 		}
 		return asset.ID, nil
+	case "line-images":
+		input, err := productInputFromMap(job.Input)
+		if err != nil {
+			return "", err
+		}
+		step := Step{ID: "images", Label: "按文案配图", Status: "running", Origin: "cloud-paid", Engine: geminiImageModel, Detail: fmt.Sprintf("%d 句", len(input.Lines))}
+		report(step)
+		progress("Gemini 正在配图…", nil)
+		assets, err := e.lineImages(ctx, job.ProjectID, input.Title, strOr(job.Input["ratio"], "9:16"), input.Lines, job.Input["redo"] == true)
+		if err != nil {
+			step.Status, step.Error = "failed", Redact(err.Error())
+			report(step)
+			return "", err
+		}
+		step.Status = "done"
+		report(step)
+		return assets[0].ID, nil
 	case "text-shot":
 		asset, err := e.MakeTextShot(ctx, TextShotInput{ProjectID: job.ProjectID, Action: strOr(job.Input["action"], ""),
 			Ratio: strOr(job.Input["ratio"], "9:16"), Duration: intFromAny(job.Input["duration"])}, func(text string) { progress(text, nil) }, report)
@@ -52,6 +74,8 @@ func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text s
 		if err != nil {
 			return "", err
 		}
+		// 没选旁白和配乐时，片子本来就可能没声音，不当成问题。
+		e.reportFilmCheck(ctx, asset, strOr(job.Input["ratio"], "9:16"), job.Input["narrate"] == true || strOr(job.Input["bgmId"], "") != "", report)
 		return asset.ID, nil
 	case "character-video":
 		asset, err := e.MakeCharacterVideo(ctx, CharacterVideoInput{

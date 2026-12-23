@@ -172,8 +172,11 @@ func lineImagePrompt(title, line string) string {
 }
 
 // lineImages 给每句话配一张图。同一句话在本项目里配过就直接用，不重复花钱；
-// 有几张没出来时，已经出来的先入库，重做只补缺的。
-func (e *Engine) lineImages(ctx context.Context, projectID, title, ratio string, lines []string) ([]*Asset, error) {
+// 有几张没出来时，已经出来的先入库，重做只补缺的。redo 为真时一定重新出图。
+func (e *Engine) lineImages(ctx context.Context, projectID, title, ratio string, lines []string, redo bool) ([]*Asset, error) {
+	if len(lines) == 0 || len(lines) > 8 {
+		return nil, errors.New("请先写 1–8 句文案")
+	}
 	out := make([]*Asset, len(lines))
 	errs := make([]error, len(lines))
 	extra := func(a *Asset, k string) string { v, _ := a.GetExtra(k); return strOr(v, "") }
@@ -183,7 +186,8 @@ func (e *Engine) lineImages(ctx context.Context, projectID, title, ratio string,
 	for i, line := range lines {
 		prompt := lineImagePrompt(title, line)
 		for _, a := range existing {
-			if extra(a, "geminiPrompt") == prompt && extra(a, "ratio") == ratio {
+			// 换过图的句子有好几张，取最新的一张。
+			if !redo && extra(a, "geminiLine") == line && extra(a, "ratio") == ratio && (out[i] == nil || a.CreatedAt > out[i].CreatedAt) {
 				out[i] = a
 			}
 		}
@@ -206,7 +210,7 @@ func (e *Engine) lineImages(ctx context.Context, projectID, title, ratio string,
 			if err == nil {
 				out[i], err = e.store.AddAsset(projectID, "配图-"+truncate(line, 18)+".png", firstNonEmpty(mime, "image/png"), data, map[string]any{
 					"source": "Gemini", "origin": "cloud", "engine": "Gemini · " + geminiImageModel, "model": geminiImageModel,
-					"prompt": line, "geminiPrompt": prompt, "ratio": ratio})
+					"prompt": line, "geminiLine": line, "ratio": ratio})
 			}
 			errs[i] = err
 		}(i, line, prompt)
@@ -221,6 +225,22 @@ func (e *Engine) lineImages(ctx context.Context, projectID, title, ratio string,
 		}
 	}
 	return out, nil
+}
+
+// LineImagesFor 按句子顺序返回已经配好的图，没有的留空串。只读，不生成。
+func (e *Engine) LineImagesFor(projectID, ratio string, lines []string) []string {
+	out := make([]string, len(lines))
+	at := make([]string, len(lines))
+	for _, a := range e.ListAssets(projectID) {
+		p, _ := a.GetExtra("geminiLine")
+		r, _ := a.GetExtra("ratio")
+		for i, line := range lines {
+			if strOr(r, "") == ratio && strOr(p, "") == line && a.CreatedAt >= at[i] {
+				out[i], at[i] = a.ID, a.CreatedAt
+			}
+		}
+	}
+	return out
 }
 
 // TextShotInput 纯文字出一个镜头。
