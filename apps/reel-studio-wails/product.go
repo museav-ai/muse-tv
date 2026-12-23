@@ -99,14 +99,23 @@ func placeholderImage(ctx context.Context, file string, layout ProductLayout) er
 // ProductInput 产品流水线的入参。
 type ProductInput struct {
 	ProjectID string
-	Title     string
-	Subtitle  string
-	Footer    string
-	Ratio     string
-	Lines     []string
-	AssetIDs  []string
-	Settings  map[string]any
-	BGMID     string
+	// Look 选版式：空 = 图文短片，"talk" = 知识口播，"recommendation" = 开源项目推荐。
+	// 三者共用逐句配音 → 定镜长 → 渲染 → 合成，只有版式、配色和附加文字不同。
+	Look string
+	// Style 知识口播的视觉风格；Source 出处，显示在角标；RepoURL 推荐的项目地址。
+	Style    string
+	Source   string
+	RepoURL  string
+	Title    string
+	Subtitle string
+	Footer   string
+	Ratio    string
+	Lines    []string
+	AssetIDs []string
+	Settings map[string]any
+	BGMID    string
+	// AutoImages 没选图时，用 Gemini 按每句话配图（联网计费）。
+	AutoImages bool
 
 	VoiceBackend string
 	VoiceModel   string
@@ -146,6 +155,11 @@ func (e *Engine) MakeProductVideo(ctx context.Context, input ProductInput, progr
 		ratio = "9:16"
 	}
 	layout := ProductLayouts[ratio]
+	look, err := resolveProductLook(input, ratio, layout)
+	if err != nil {
+		return nil, err
+	}
+	ratio, layout = look.ratio, look.layout
 
 	temp, err := os.MkdirTemp("", "reel-product-")
 	if err != nil {
@@ -199,11 +213,30 @@ func (e *Engine) MakeProductVideo(ctx context.Context, input ProductInput, progr
 		images = append(images, e.store.Path(asset))
 	}
 
+	if len(images) == 0 && input.AutoImages {
+		progress(fmt.Sprintf("Gemini 正在给 %d 句话配图…", len(lines)))
+		if _, err := step(Step{ID: "images", Label: "按文案配图", Origin: "cloud-paid", Engine: geminiImageModel,
+			Detail: fmt.Sprintf("%d 句，每句一张；以前配过的直接用", len(lines)),
+		}, func() (map[string]any, error) {
+			// 口播版式的画面框接近方形，竖图放进去两边会空一大块。
+			imageRatio := ratio
+			if look.kind == "talk" {
+				imageRatio = "1:1"
+			}
+			assets, err := e.lineImages(ctx, input.ProjectID, input.Title, imageRatio, lines, false)
+			for _, a := range assets {
+				images = append(images, e.store.Path(a))
+			}
+			return nil, err
+		}); err != nil {
+			return nil, err
+		}
+	}
 	if len(images) == 0 {
 		progress("没有产品画面，先用深色占位图顶上…")
 		for i := range lines {
 			p := filepath.Join(temp, fmt.Sprintf("placeholder-%d.png", i))
-			if err := placeholderImage(ctx, p, layout); err != nil {
+			if err := look.placeholder(ctx, p); err != nil {
 				return nil, err
 			}
 			images = append(images, p)
@@ -219,7 +252,7 @@ func (e *Engine) MakeProductVideo(ctx context.Context, input ProductInput, progr
 	}
 
 	// 旋钮走统一收敛逻辑：预设 → 默认值 → 用户填的值。
-	settings := ResolveSettings("product", input.Settings, "")
+	settings := ResolveSettings(look.kind, input.Settings, "")
 
 	// 逐句配音：音色相同、语气相同，只是念的内容不同
 	voiceClips := []VoiceClip{}
@@ -308,6 +341,9 @@ func (e *Engine) MakeProductVideo(ctx context.Context, input ProductInput, progr
 	if ratio == "16:9" {
 		vars["bg"] = "#f4f2ee"
 		vars["accent1"] = "#c8502f"
+	}
+	for k, v := range look.vars {
+		vars[k] = v
 	}
 	renderMotion := motion
 	if renderMotion == "" {
@@ -406,9 +442,9 @@ func (e *Engine) MakeProductVideo(ctx context.Context, input ProductInput, progr
 		"height":   layout.Height,
 		"duration": outputDuration,
 		"hasAudio": hasAudio,
-		"template": layout.Template,
-		"script":   strings.Join(lines, "\n"),
-		"ratio":    ratio,
+		"template": layout.Template, "style": input.Style, "repoUrl": input.RepoURL,
+		"script": strings.Join(lines, "\n"),
+		"ratio":  ratio,
 	})
 }
 

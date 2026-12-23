@@ -219,7 +219,7 @@ func TestRenderFramesCancel(t *testing.T) {
 func TestEncodeMotionCanceledBeforeStart(t *testing.T) {
 	parent, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := encodeMotion(context.Background(), parent, filepath.Join(t.TempDir(), "out.mp4"), 8.0, 30, nil, 0, 1)
+	err := encodeMotion(context.Background(), parent, filepath.Join(t.TempDir(), "out.mp4"), 8.0, 30, func(int, float64) {}, 0)
 	if err != ErrCanceled {
 		t.Fatalf("已取消的动效编码应报 ErrCanceled，实际 %v", err)
 	}

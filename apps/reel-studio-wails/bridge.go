@@ -308,9 +308,9 @@ func (a *App) PickImages(projectID string) ([]*Asset, error) {
 		return nil, err
 	}
 	paths, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "选择图片",
+		Title: "选择素材",
 		Filters: []runtime.FileFilter{
-			{DisplayName: "图片", Pattern: "*.png;*.jpg;*.jpeg;*.webp;*.gif"},
+			{DisplayName: "图片、视频、音频", Pattern: "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.mp4;*.mp3;*.wav;*.m4a"},
 		},
 	})
 	if err != nil {
@@ -329,7 +329,7 @@ func (a *App) importImages(projectID string, paths []string) ([]*Asset, error) {
 		if err != nil {
 			return nil, err
 		}
-		mime := mimeForImage(path)
+		mime := mimeForMedia(path)
 		if mime == "" {
 			continue
 		}
@@ -395,8 +395,8 @@ func (a *App) ExportVideo(projectID, assetID string) (string, error) {
 	return destination, nil
 }
 
-// mimeForImage 按扩展名猜图片类型。
-func mimeForImage(path string) string {
+// mimeForMedia 按扩展名猜素材类型。
+func mimeForMedia(path string) string {
 	lower := strings.ToLower(path)
 	switch {
 	case strings.HasSuffix(lower, ".png"):
@@ -407,6 +407,14 @@ func mimeForImage(path string) string {
 		return "image/webp"
 	case strings.HasSuffix(lower, ".gif"):
 		return "image/gif"
+	case strings.HasSuffix(lower, ".mp4"):
+		return "video/mp4"
+	case strings.HasSuffix(lower, ".mp3"):
+		return "audio/mpeg"
+	case strings.HasSuffix(lower, ".wav"):
+		return "audio/wav"
+	case strings.HasSuffix(lower, ".m4a"):
+		return "audio/mp4"
 	}
 	return ""
 }

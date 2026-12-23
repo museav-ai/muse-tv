@@ -9,11 +9,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
@@ -79,7 +83,17 @@ type RenderOpts struct {
 	Durations  []float64
 	FPS        int
 	OnProgress func(text string, ratio float64)
+	// Transparent 截图保留透明底，用来叠在视频上。
+	Transparent bool
 }
+
+// transparentBackground 自己写参数而不用 cdp.RGBA：那个类型的 alpha 带 omitempty，
+// 传 0 会被省略，Chrome 就按默认值 1（不透明）处理，字幕层会变成一整块黑。
+type transparentBackground struct {
+	Color map[string]int `json:"color"`
+}
+
+var setTransparentBackground = cdp.Command[transparentBackground, cdp.Empty]{Method: emulation.CommandSetDefaultBackgroundColorOverride}
 
 var (
 	placeholderRe = regexp.MustCompile(`\{\{(\w+)\}\}`)
@@ -264,8 +278,100 @@ func RenderFrames(ctx context.Context, opts RenderOpts) ([]string, error) {
 	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
 	defer cancelBrowser()
 
+	// 逐帧截图是整条片子最慢的一步，几镜分给几个标签页同时渲染。
+	// 静态画面每镜只截一张，不值得多开。
+	workers := 1
+	if opts.Motion != "none" {
+		workers = max(1, min(renderTabsMax, len(opts.Shots), runtime.NumCPU()/2))
+	}
+	report := motionProgress(opts.Durations, opts.OnProgress)
+	// 标签页一个个开：第一个负责把浏览器拉起来，并发拉会起出多个浏览器。
+	type tab struct {
+		ctx   context.Context
+		frame cdp.FrameID
+	}
+	tabs := make([]tab, workers)
+	for w := range tabs {
+		tabCtx, frameID, cancelTab, err := openRenderTab(browserCtx, size, opts.Transparent)
+		if err != nil {
+			return nil, err
+		}
+		defer cancelTab()
+		tabs[w] = tab{tabCtx, frameID}
+	}
+
+	frames := make([]string, len(opts.Shots))
+	errs := make([]error, workers)
+	var next atomic.Int32
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+	for w, t := range tabs {
+		wg.Go(func() {
+			for !failed.Load() {
+				i := int(next.Add(1)) - 1
+				if i >= len(opts.Shots) {
+					return
+				}
+				out, err := renderShot(ctx, t.ctx, t.frame, tpl, size, opts, i, report)
+				if err != nil {
+					errs[w] = err
+					failed.Store(true)
+					return
+				}
+				frames[i] = out
+			}
+		})
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, ErrCanceled
+	}
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return frames, nil
+}
+
+const renderTabsMax = 4
+
+// motionProgress 把同时渲染的几镜合成一个总进度。回调只会一个个来。
+func motionProgress(durations []float64, onProgress func(string, float64)) func(index int, ratio float64) {
+	if onProgress == nil {
+		return func(int, float64) {}
+	}
+	var mu sync.Mutex
+	done := make([]float64, len(durations))
+	sum := 0.0
+	for _, d := range durations {
+		sum += d
+	}
+	return func(index int, ratio float64) {
+		mu.Lock()
+		defer mu.Unlock()
+		done[index] = ratio
+		all := 0.0
+		for i, d := range durations {
+			all += done[i] * d
+		}
+		onProgress(fmt.Sprintf("正在渲染画面 %.0f%%", all/sum*100), all/sum)
+	}
+}
+
+// captureFrame 截一帧。无损，但按速度优先压缩：图只在本机转手给编码器，大一点没关系。
+func captureFrame(ctx context.Context) ([]byte, error) {
+	yes := true
+	shot, err := chromedp.Call(ctx, page.CaptureScreenshot, page.CaptureScreenshotParams{FromSurface: &yes, OptimizeForSpeed: &yes})
+	if err != nil {
+		return nil, err
+	}
+	return shot.Data, nil
+}
+
+// openRenderTab 开一个画布大小的标签页。
+func openRenderTab(browserCtx context.Context, size Size, transparent bool) (context.Context, cdp.FrameID, context.CancelFunc, error) {
 	tabCtx, cancelTab := chromedp.NewContext(browserCtx)
-	defer cancelTab()
 
 	// 先建页面并记住 frame id：后面每镜用 Page.setDocumentContent 换内容，
 	// 比 data: URL 导航稳 —— 画面里有大尺寸图片时 data URL 会超长而失败。
@@ -273,75 +379,84 @@ func RenderFrames(ctx context.Context, opts RenderOpts) ([]string, error) {
 	// 这一步同时把浏览器与标签页拉起来（chromedp.Call 内部会分配）。
 	tree, err := chromedp.Call(tabCtx, page.GetFrameTree, cdp.Empty{})
 	if err != nil {
-		return nil, fmt.Errorf("取页面 frame 失败: %w", err)
+		cancelTab()
+		return nil, "", nil, fmt.Errorf("取页面 frame 失败: %w", err)
 	}
 	if tree.FrameTree == nil || tree.FrameTree.Frame == nil {
-		return nil, fmt.Errorf("取页面 frame 失败：没有拿到主 frame")
+		cancelTab()
+		return nil, "", nil, fmt.Errorf("取页面 frame 失败：没有拿到主 frame")
 	}
 	frameID := tree.FrameTree.Frame.ID
 
 	if _, err := chromedp.Run(tabCtx, chromedp.EmulateViewport(int64(size.Width), int64(size.Height))); err != nil {
-		return nil, fmt.Errorf("设置画布尺寸失败: %w", err)
+		cancelTab()
+		return nil, "", nil, fmt.Errorf("设置画布尺寸失败: %w", err)
+	}
+	if transparent {
+		if _, err := chromedp.Call(tabCtx, setTransparentBackground, transparentBackground{Color: map[string]int{"r": 0, "g": 0, "b": 0, "a": 0}}); err != nil {
+			cancelTab()
+			return nil, "", nil, fmt.Errorf("设置透明底失败: %w", err)
+		}
+	}
+	return tabCtx, frameID, cancelTab, nil
+}
+
+// renderShot 渲染一镜，返回画面文件。
+func renderShot(ctx, tabCtx context.Context, frameID cdp.FrameID, tpl string, size Size, opts RenderOpts, i int, report func(int, float64)) (string, error) {
+	shot := opts.Shots[i]
+	// 取消要在这里就停：否则一镜渲染完才停，用户按取消后还得等一整镜。
+	if err := ctx.Err(); err != nil {
+		return "", ErrCanceled
+	}
+	image := ""
+	if shot.Image != "" {
+		uri, err := ToDataURI(shot.Image)
+		if err != nil {
+			return "", err
+		}
+		image = uri
+	}
+	vars := FrameVars(opts.Vars, size, Shot{
+		Caption: shot.Caption,
+		Image:   image,
+		Vars:    shot.Vars,
+	})
+	// 画布尺寸回填进模板占位符：模板写 `width:{{width}}px` 时，
+	// 不回填会渲染成 `width:px`（非法声明）→ body 高度塌成 0 → 全屏黑。
+	html := Fill(tpl, vars)
+
+	if err := setDocumentContent(tabCtx, frameID, html); err != nil {
+		if ctx.Err() != nil {
+			return "", ErrCanceled
+		}
+		return "", fmt.Errorf("载入第 %d 镜画面失败: %w", i+1, err)
+	}
+	if err := waitForAssets(tabCtx); err != nil {
+		if ctx.Err() != nil {
+			return "", ErrCanceled
+		}
+		return "", fmt.Errorf("等待第 %d 镜素材就绪失败: %w", i+1, err)
 	}
 
-	frames := make([]string, 0, len(opts.Shots))
-	for i, shot := range opts.Shots {
-		// 取消要在这里就停：否则一镜渲染完才停，用户按取消后还得等一整镜。
-		if err := ctx.Err(); err != nil {
-			return nil, ErrCanceled
-		}
-		image := ""
-		if shot.Image != "" {
-			uri, err := ToDataURI(shot.Image)
-			if err != nil {
-				return nil, err
-			}
-			image = uri
-		}
-		vars := FrameVars(opts.Vars, size, Shot{
-			Caption: shot.Caption,
-			Image:   image,
-			Vars:    shot.Vars,
-		})
-		// 画布尺寸回填进模板占位符：模板写 `width:{{width}}px` 时，
-		// 不回填会渲染成 `width:px`（非法声明）→ body 高度塌成 0 → 全屏黑。
-		html := Fill(tpl, vars)
-
-		if err := setDocumentContent(tabCtx, frameID, html); err != nil {
+	if opts.Motion == "none" {
+		out := filepath.Join(opts.OutDir, fmt.Sprintf("frame_%04d.png", i))
+		png, err := captureFrame(tabCtx)
+		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ErrCanceled
+				return "", ErrCanceled
 			}
-			return nil, fmt.Errorf("载入第 %d 镜画面失败: %w", i+1, err)
+			return "", fmt.Errorf("截取第 %d 镜失败: %w", i+1, err)
 		}
-		if err := waitForAssets(tabCtx); err != nil {
-			if ctx.Err() != nil {
-				return nil, ErrCanceled
-			}
-			return nil, fmt.Errorf("等待第 %d 镜素材就绪失败: %w", i+1, err)
+		if err := os.WriteFile(out, png, 0o600); err != nil {
+			return "", err
 		}
-
-		if opts.Motion == "none" {
-			out := filepath.Join(opts.OutDir, fmt.Sprintf("frame_%04d.png", i))
-			png, err := chromedp.Run(tabCtx, chromedp.CaptureScreenshot())
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil, ErrCanceled
-				}
-				return nil, fmt.Errorf("截取第 %d 镜失败: %w", i+1, err)
-			}
-			if err := os.WriteFile(out, png, 0o600); err != nil {
-				return nil, err
-			}
-			frames = append(frames, out)
-			continue
-		}
-		out := filepath.Join(opts.OutDir, fmt.Sprintf("frame_%04d.mp4", i))
-		if err := encodeMotion(tabCtx, ctx, out, opts.Durations[i], opts.FPS, opts.OnProgress, i, len(opts.Shots)); err != nil {
-			return nil, err
-		}
-		frames = append(frames, out)
+		return out, nil
 	}
-	return frames, nil
+	out := filepath.Join(opts.OutDir, fmt.Sprintf("frame_%04d.mp4", i))
+	if err := encodeMotion(tabCtx, ctx, out, opts.Durations[i], opts.FPS, report, i); err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 // setDocumentContent 用 CDP 换掉当前页面内容。
@@ -422,7 +537,7 @@ func seekMotion(ctx context.Context, time float64, duration float64) error {
 // encodeMotion 逐帧截图并流式喂给 ffmpeg。
 //
 // 取消必须真的掐断编码器：被取消的渲染继续跑，上游云服务照样计费。
-func encodeMotion(ctx context.Context, parent context.Context, out string, duration float64, fps int, onProgress func(string, float64), index, total int) error {
+func encodeMotion(ctx context.Context, parent context.Context, out string, duration float64, fps int, report func(int, float64), index int) error {
 	// 取消可能落在 Chrome 渲完、ffmpeg 还没起这段窗口。
 	// 这时还去准备动效、起编码器，既白干，又把用户自己的取消说成了出错。
 	if parent.Err() != nil {
@@ -478,7 +593,7 @@ func encodeMotion(ctx context.Context, parent context.Context, out string, durat
 			}
 			return fmt.Errorf("第 %d 镜动效定位失败: %w", index+1, err)
 		}
-		png, err := chromedp.Run(ctx, chromedp.CaptureScreenshot())
+		png, err := captureFrame(ctx)
 		if err != nil {
 			_ = cmd.Process.Kill()
 			if parent.Err() != nil {
@@ -495,8 +610,8 @@ func encodeMotion(ctx context.Context, parent context.Context, out string, durat
 			}
 			return fmt.Errorf("写入动画编码失败: %w", err)
 		}
-		if onProgress != nil && frame%fps == 0 {
-			onProgress(fmt.Sprintf("正在渲染第 %d/%d 镜动效", index+1, total), float64(frame)/float64(count))
+		if frame%fps == 0 {
+			report(index, float64(frame)/float64(count))
 		}
 	}
 	if err := stdin.Close(); err != nil {
@@ -512,9 +627,7 @@ func encodeMotion(ctx context.Context, parent context.Context, out string, durat
 		}
 		return fmt.Errorf("动画编码失败: %s", tailLines(stderr.String(), 14))
 	}
-	if onProgress != nil {
-		onProgress(fmt.Sprintf("正在渲染第 %d/%d 镜动效", index+1, total), 1)
-	}
+	report(index, 1)
 	return nil
 }
 

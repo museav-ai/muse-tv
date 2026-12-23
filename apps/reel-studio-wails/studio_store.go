@@ -62,6 +62,63 @@ type Project struct {
 	// 决定这个项目里有哪些工作区：短剧有剧集、角色、场景；
 	// 短视频只有素材与制作。两类流程不能混在一起。
 	Kind string `json:"kind,omitempty"`
+
+	// Extra 装认不出来的字段（如网页版迁来的 recommendationSettings），保存时原样写回。
+	Extra map[string]any `json:"-"`
+}
+
+// unknownFields 取出 data 里结构体没有写出去的键。known 是结构体自己会写的全部键。
+func unknownFields(data []byte, known ...string) (map[string]any, error) {
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	for _, k := range known {
+		delete(raw, k)
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	return raw, nil
+}
+
+// withExtra 把认不出的字段平铺回去；已有字段以结构体为准。
+func withExtra(base []byte, extra map[string]any) ([]byte, error) {
+	if len(extra) == 0 {
+		return base, nil
+	}
+	merged := map[string]any{}
+	for k, v := range extra {
+		merged[k] = v
+	}
+	if err := json.Unmarshal(base, &merged); err != nil {
+		return nil, err
+	}
+	return json.Marshal(merged)
+}
+
+func (p Project) MarshalJSON() ([]byte, error) {
+	type alias Project
+	base, err := json.Marshal(alias(p))
+	if err != nil {
+		return nil, err
+	}
+	return withExtra(base, p.Extra)
+}
+
+func (p *Project) UnmarshalJSON(data []byte) error {
+	type alias Project
+	var aux alias
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	extra, err := unknownFields(data, "id", "name", "createdAt", "workspaceId", "workspaceName", "kind")
+	if err != nil {
+		return err
+	}
+	*p = Project(aux)
+	p.Extra = extra
+	return nil
 }
 
 // Asset 一份素材（图片/视频/音频）。
@@ -220,6 +277,33 @@ type Step struct {
 	EndedAt   *string `json:"endedAt,omitempty"`
 	Error     string  `json:"error,omitempty"`
 	Message   string  `json:"message,omitempty"`
+
+	// Extra 装认不出来的字段，保存时原样写回。
+	Extra map[string]any `json:"-"`
+}
+
+func (s Step) MarshalJSON() ([]byte, error) {
+	type alias Step
+	base, err := json.Marshal(alias(s))
+	if err != nil {
+		return nil, err
+	}
+	return withExtra(base, s.Extra)
+}
+
+func (s *Step) UnmarshalJSON(data []byte) error {
+	type alias Step
+	var aux alias
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	extra, err := unknownFields(data, "id", "label", "status", "origin", "engine", "detail", "assetId", "startedAt", "endedAt", "error", "message")
+	if err != nil {
+		return err
+	}
+	*s = Step(aux)
+	s.Extra = extra
+	return nil
 }
 
 // setPayload 把附加信息写进步骤。

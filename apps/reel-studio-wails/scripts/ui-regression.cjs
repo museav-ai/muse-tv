@@ -71,7 +71,11 @@ if(!guideShown) console.log('提示：回归需要空工作台——起 dev 服�
  await ev(`document.getElementById('project-kind-clip').click()`);await wait(400)
  await ev(`(()=>{const i=document.getElementById('new-name');i.value='素材来源';[...document.querySelectorAll('#project-form button')].find(x=>x.type==='submit').click()})()`);await wait(4000)
  await ev(`(()=>{const set=(id,v)=>{const e=document.getElementById(id);if(e){e.value=v;e.dispatchEvent(new Event('input'))}};set('f-title','回归素材');set('f-lines','第一句。\\n第二句。')})()`)
+ // 用自己的图这条路不联网、不计费；没选图时会有建议改的提醒，确认后继续
+ await ev(`document.getElementById('visual-own').click()`);await wait(500)
  await ev(`document.getElementById('btn-run').click()`)
+ await wait(1500)
+ await ev(`(()=>{const p=document.getElementById('check-panel');if(!p.classList.contains('hidden'))document.getElementById('check-go').click()})()`)
 // 任务「停下来」不等于「做成」：失败也会停。
 // 所以结束后从后端读真实任务状态，别拿提示文案当结果。
 let job = null

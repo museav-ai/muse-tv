@@ -255,6 +255,9 @@
     @apply flex-1 rounded-md border border-line bg-raised p-3 text-left transition-colors
            hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60;
   }
+  .btn[aria-pressed='true'] {
+    @apply border-accent/60 text-accent;
+  }
   .provider-option[aria-checked='true'] {
     @apply border-accent/60 bg-lit shadow-card;
   }
@@ -279,6 +282,9 @@
   }
   .asset-cell.is-selected {
     @apply border-accent/60 shadow-halo;
+  }
+  .asset-cell-order {
+    @apply absolute left-1 top-1 rounded-sm bg-accent px-1.5 text-[11px] font-semibold text-paper;
   }
   .asset-cell-badge {
     @apply absolute right-1 top-1 rounded-sm bg-black/70 px-1 text-[10px] text-ink;

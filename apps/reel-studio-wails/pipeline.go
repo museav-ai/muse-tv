@@ -10,8 +10,7 @@ import (
 // 任务队列收到一条任务后按 kind 分发到对应的流水线。
 // 每条流水线做完后返回产出的素材 id，任务队列负责落状态。
 //
-// 现在只接了 product（人物 / 商品介绍）。口播与项目推荐还在搬 ——
-// 宁可少一条入口，也不要留一条点了会报错的入口。
+// 图文短片、知识口播、项目推荐走同一条流水线，差别只在版式（product_look.go）。
 
 // runPipeline 队列的执行体。
 func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text string, upstream map[string]any), report func(Step)) (string, error) {
@@ -19,18 +18,70 @@ func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text s
 	switch kind {
 	case "storyboard":
 		return e.generateStoryboard(ctx, job, progress, report)
-	case "product":
+	case "product", "talk", "recommendation":
 		input, err := productInputFromMap(job.Input)
 		if err != nil {
 			return "", err
 		}
 		input.ProjectID = job.ProjectID
+		if kind != "product" {
+			input.Look = kind
+		}
 		asset, err := e.MakeProductVideo(ctx, input, func(text string) {
 			progress(text, nil)
 		}, report)
 		if err != nil {
 			return "", err
 		}
+		reportRatio := input.Ratio
+		if kind == "talk" {
+			reportRatio = "9:16"
+		}
+		e.reportFilmCheck(ctx, asset, reportRatio, true, report)
+		return asset.ID, nil
+	case "product-shot":
+		asset, err := e.MakeProductShot(ctx, productShotInputFromMap(job.ProjectID, job.Input), progress, report)
+		if err != nil {
+			return "", err
+		}
+		return asset.ID, nil
+	case "line-images":
+		input, err := productInputFromMap(job.Input)
+		if err != nil {
+			return "", err
+		}
+		step := Step{ID: "images", Label: "按文案配图", Status: "running", Origin: "cloud-paid", Engine: geminiImageModel, Detail: fmt.Sprintf("%d 句", len(input.Lines))}
+		report(step)
+		progress("Gemini 正在配图…", nil)
+		assets, err := e.lineImages(ctx, job.ProjectID, input.Title, strOr(job.Input["ratio"], "9:16"), input.Lines, job.Input["redo"] == true)
+		if err != nil {
+			step.Status, step.Error = "failed", Redact(err.Error())
+			report(step)
+			return "", err
+		}
+		step.Status = "done"
+		report(step)
+		return assets[0].ID, nil
+	case "line-shots":
+		return e.MakeLineShots(ctx, job.ProjectID, strOr(job.Input["ratio"], "9:16"), stringsFromAny(job.Input["lines"]), job.Input["redo"] == true,
+			func(text string) { progress(text, nil) }, report)
+	case "stock-clips":
+		return e.FindStockClips(ctx, job.ProjectID, strOr(job.Input["ratio"], "9:16"), stringsFromAny(job.Input["lines"]), job.Input["redo"] == true,
+			func(text string) { progress(text, nil) }, report)
+	case "text-shot":
+		asset, err := e.MakeTextShot(ctx, TextShotInput{ProjectID: job.ProjectID, Action: strOr(job.Input["action"], ""),
+			Ratio: strOr(job.Input["ratio"], "9:16"), Duration: intFromAny(job.Input["duration"])}, func(text string) { progress(text, nil) }, report)
+		if err != nil {
+			return "", err
+		}
+		return asset.ID, nil
+	case "product-film":
+		asset, err := e.MakeProductFilm(ctx, productFilmInputFromMap(job.ProjectID, job.Input), func(text string) { progress(text, nil) }, report)
+		if err != nil {
+			return "", err
+		}
+		// 没选旁白和配乐时，片子本来就可能没声音，不当成问题。
+		e.reportFilmCheck(ctx, asset, strOr(job.Input["ratio"], "9:16"), job.Input["narrate"] == true || strOr(job.Input["bgmId"], "") != "", report)
 		return asset.ID, nil
 	case "character-video":
 		asset, err := e.MakeCharacterVideo(ctx, CharacterVideoInput{
@@ -91,6 +142,10 @@ func productInputFromMap(input map[string]any) (ProductInput, error) {
 		Title:        strOr(input["title"], ""),
 		Subtitle:     strOr(input["subtitle"], ""),
 		Footer:       strOr(input["footer"], ""),
+		Style:        strOr(input["style"], ""),
+		Source:       strOr(input["source"], ""),
+		RepoURL:      strOr(input["repoUrl"], ""),
+		AutoImages:   input["autoImages"] == true,
 		Ratio:        strOr(input["ratio"], "9:16"),
 		BGMID:        strOr(input["bgmId"], ""),
 		VoiceBackend: strOr(input["voiceBackend"], "sherpa"),

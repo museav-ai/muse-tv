@@ -1,5 +1,7 @@
 package main
 
+import "sort"
+
 // StylePalette 一套风格的配色与推荐模板。
 type StylePalette struct {
 	Name     string `json:"name"`
@@ -88,6 +90,13 @@ var KnowledgeStyles = func() []KnowledgeStyle {
 			Template: p.Template,
 		})
 	}
+	// map 遍历顺序是随机的，不排序的话界面每次打开风格顺序都不一样。
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Template != out[j].Template {
+			return out[i].Template < out[j].Template
+		}
+		return out[i].Key < out[j].Key
+	})
 	return out
 }()
 
