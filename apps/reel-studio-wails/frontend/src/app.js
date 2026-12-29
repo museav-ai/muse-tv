@@ -169,6 +169,10 @@
       })
       .catch(fail)
 
+    if (app() && app().DriveStatus) {
+      app().DriveStatus().then(paintDriveStatus).catch(function () {})
+    }
+
     engine()
       .ProductLayoutsInfo()
       .then(function (layouts) {
@@ -283,8 +287,10 @@
     $('drive-btn-login').addEventListener('click', beginDriveLogin)
     $('drive-btn-logout').addEventListener('click', logoutDrive)
     $('drive-btn-backup').addEventListener('click', startDriveBackup)
+    $('drive-btn-retry').addEventListener('click', retryDriveBackup)
     $('drive-btn-stop').addEventListener('click', stopDriveBackup)
     $('drive-btn-sync').addEventListener('click', syncDriveProgress)
+    $('drive-btn-open-folder').addEventListener('click', openDriveFolder)
     if (window.runtime && window.runtime.EventsOn) {
       window.runtime.EventsOn('drive:progress', function (status) {
         paintDriveStatus(status)
@@ -443,11 +449,26 @@
     }).catch(function (err) { $('ai-settings-status').textContent = '移除失败：' + err })
   }
 
+  var driveBusy = false
+  var driveFolderUrl = ''
+  var lastDriveStatus = null
+
   function formatDriveBytes(bytes) {
     if (!bytes || bytes <= 0) return '0 B'
     if (bytes < 1024) return bytes + ' B'
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
     return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
+  }
+
+  function formatDriveDuration(ms) {
+    if (!ms || ms < 0) return '0ms'
+    if (ms < 1000) return ms + 'ms'
+    return (ms / 1000).toFixed(1) + 's'
+  }
+
+  function formatDriveTime(iso) {
+    if (!iso) return ''
+    return String(iso).replace('T', ' ').slice(0, 19)
   }
 
   function drivePhaseLabel(phase) {
@@ -462,132 +483,422 @@
     }
   }
 
-  function paintDriveStatus(st) {
-    if (!st) return
-    var badge = $('drive-auth-badge')
-    if (badge) {
-      if (st.authorized) {
-        badge.textContent = '已授权'
-      } else if (st.loginPending) {
-        badge.textContent = '等待浏览器授权…'
+  function setDriveBanner(msg, tone) {
+    var box = $('drive-status-msg')
+    if (!box) return
+    if (!msg) {
+      box.textContent = ''
+      box.classList.add('hidden')
+      return
+    }
+    box.textContent = msg
+    box.classList.remove('hidden', 'border-line', 'bg-paper', 'text-ink-mid', 'border-ok/30', 'bg-ok/10', 'text-ok', 'border-err/30', 'bg-err/10', 'text-err', 'border-accent/30', 'bg-accent/10', 'text-accent')
+    if (tone === 'ok') {
+      box.classList.add('border-ok/30', 'bg-ok/10', 'text-ok')
+    } else if (tone === 'err') {
+      box.classList.add('border-err/30', 'bg-err/10', 'text-err')
+    } else if (tone === 'info') {
+      box.classList.add('border-accent/30', 'bg-accent/10', 'text-accent')
+    } else {
+      box.classList.add('border-line', 'bg-paper', 'text-ink-mid')
+    }
+  }
+
+  function setDriveBusy(busy) {
+    driveBusy = !!busy
+    if (lastDriveStatus) paintDriveStatus(lastDriveStatus)
+  }
+
+  function computeDrivePct(st) {
+    if (!st) return 0
+    if (st.bytesTotal > 0) {
+      return Math.min(100, Math.round((st.bytesUploaded * 100) / st.bytesTotal))
+    }
+    if (st.totalFiles > 0) {
+      var processed = st.processedFiles || ((st.uploadedFiles || 0) + (st.skippedFiles || 0) + (st.failedFiles || 0))
+      return Math.min(100, Math.round((processed * 100) / st.totalFiles))
+    }
+    return st.phase === 'done' ? 100 : 0
+  }
+
+  function paintDriveTopBar(st, pct) {
+    var dot = $('drive-top-dot')
+    var badge = $('drive-top-badge')
+    var btn = $('btn-drive-settings')
+    var hasErr = !!(st.failedFiles > 0 || st.phase === 'error' || (st.lastError && !st.running))
+    if (dot) {
+      dot.classList.remove('bg-ink-dim', 'bg-ok', 'bg-accent', 'bg-err', 'animate-pulse')
+      if (st.running || st.loginPending) {
+        dot.classList.add('bg-accent', 'animate-pulse')
+      } else if (hasErr) {
+        dot.classList.add('bg-err')
+      } else if (st.authorized) {
+        dot.classList.add('bg-ok')
       } else {
-        badge.textContent = '未授权'
+        dot.classList.add('bg-ink-dim')
       }
     }
+    if (badge) {
+      if (st.running) {
+        badge.textContent = pct + '%'
+        badge.classList.remove('hidden')
+      } else if (st.notBackedUpCount > 0) {
+        badge.textContent = String(st.notBackedUpCount)
+        badge.classList.remove('hidden')
+      } else {
+        badge.textContent = ''
+        badge.classList.add('hidden')
+      }
+    }
+    if (btn) {
+      if (st.running) {
+        btn.title = 'Google Drive 云备份进行中（' + pct + '%）'
+      } else if (hasErr) {
+        btn.title = 'Google Drive 云备份异常：' + (st.lastError || ('失败 ' + st.failedFiles + ' 项'))
+      } else if (st.authorized) {
+        btn.title = st.notBackedUpCount > 0
+          ? ('Google Drive 已连接 · 有 ' + st.notBackedUpCount + ' 个文件待备份')
+          : 'Google Drive 已连接 · 已全部备份'
+      } else {
+        btn.title = 'Google Drive 未连接，点击配置与授权'
+      }
+    }
+  }
+
+  function paintDriveFailures(st) {
+    var box = $('drive-failures-box')
+    var summary = $('drive-failures-summary')
+    var list = $('drive-failures-list')
+    if (!box || !summary || !list) return
+    var items = Array.isArray(st.failures) ? st.failures : []
+    if (!items.length) {
+      box.classList.add('hidden')
+      list.textContent = ''
+      return
+    }
+    box.classList.remove('hidden')
+    summary.textContent = '失败明细（' + items.length + ' 项）'
+    list.textContent = ''
+    items.forEach(function (item) {
+      var li = document.createElement('li')
+      li.className = 'flex items-start justify-between gap-2 border-t border-err/15 pt-1 first:border-t-0 first:pt-0'
+      var nameEl = document.createElement('span')
+      nameEl.className = 'shrink-0 font-medium text-ink'
+      nameEl.textContent = item.file || '未知文件'
+      var reasonEl = document.createElement('span')
+      reasonEl.className = 'min-w-0 truncate text-right text-err'
+      reasonEl.title = item.reason || ''
+      reasonEl.textContent = item.reason || '上传失败'
+      li.appendChild(nameEl)
+      li.appendChild(reasonEl)
+      list.appendChild(li)
+    })
+  }
+
+  function paintDriveHistory(st) {
+    var box = $('drive-history-box')
+    var summary = $('drive-history-summary')
+    var list = $('drive-history-list')
+    if (!box || !summary || !list) return
+    var items = Array.isArray(st.history) ? st.history.slice(0, 5) : []
+    if (!items.length) {
+      box.classList.add('hidden')
+      list.textContent = ''
+      return
+    }
+    box.classList.remove('hidden')
+    summary.textContent = '最近同步记录（' + items.length + ' 条）'
+    list.textContent = ''
+    var actionLabels = { backup: '云备份', retry: '重试备份', sync: '进度同步' }
+    items.forEach(function (rec) {
+      var li = document.createElement('li')
+      li.className = 'flex items-center justify-between gap-2 border-t border-line/60 pt-1.5 first:border-t-0 first:pt-0'
+      var left = document.createElement('div')
+      left.className = 'flex min-w-0 items-center gap-1.5'
+      var mark = document.createElement('span')
+      mark.className = 'shrink-0 font-semibold ' + (rec.status === 'ok' ? 'text-ok' : (rec.status === 'partial' || rec.status === 'stopped' ? 'text-warn' : 'text-err'))
+      mark.textContent = rec.status === 'ok' ? '✓' : (rec.status === 'stopped' ? '■' : '!')
+      var label = document.createElement('span')
+      label.className = 'shrink-0 text-ink'
+      label.textContent = actionLabels[rec.action] || rec.action || '同步'
+      var detail = document.createElement('span')
+      detail.className = 'truncate text-ink-lo'
+      var parts = []
+      if (rec.uploaded > 0) parts.push('上传 ' + rec.uploaded)
+      if (rec.skipped > 0) parts.push('跳过 ' + rec.skipped)
+      if (rec.failed > 0) parts.push('失败 ' + rec.failed)
+      if (rec.merged > 0) parts.push('合并 ' + rec.merged)
+      if (rec.error) parts.push(rec.error)
+      detail.textContent = parts.join(' · ') || '无变更'
+      detail.title = detail.textContent
+      left.appendChild(mark)
+      left.appendChild(label)
+      left.appendChild(detail)
+
+      var right = document.createElement('span')
+      right.className = 'shrink-0 font-mono text-[10px] text-ink-dim'
+      var t = formatDriveTime(rec.timestamp).slice(5, 16)
+      right.textContent = (t ? t + ' · ' : '') + formatDriveDuration(rec.duration_ms)
+
+      li.appendChild(left)
+      li.appendChild(right)
+      list.appendChild(li)
+    })
+  }
+
+  function paintDriveStatus(st) {
+    if (!st) return
+    lastDriveStatus = st
+    var pct = computeDrivePct(st)
+    paintDriveTopBar(st, pct)
+
+    var authDot = $('drive-auth-dot')
+    var authText = $('drive-auth-text')
+    var hasErr = !!(st.failedFiles > 0 || st.phase === 'error' || (st.lastError && !st.running))
+    if (authDot && authText) {
+      authDot.classList.remove('bg-ink-dim', 'bg-ok', 'bg-accent', 'bg-err', 'animate-pulse')
+      if (st.running) {
+        authDot.classList.add('bg-accent', 'animate-pulse')
+        authText.textContent = '同步中'
+      } else if (st.loginPending) {
+        authDot.classList.add('bg-accent', 'animate-pulse')
+        authText.textContent = '等待浏览器授权…'
+      } else if (st.authorized && hasErr) {
+        authDot.classList.add('bg-err')
+        authText.textContent = '已连接（有失败）'
+      } else if (st.authorized) {
+        authDot.classList.add('bg-ok')
+        authText.textContent = '已连接'
+      } else if (st.configured) {
+        authDot.classList.add('bg-ink-dim')
+        authText.textContent = '未登录'
+      } else {
+        authDot.classList.add('bg-ink-dim')
+        authText.textContent = '未配置'
+      }
+    }
+
     var secretHint = $('drive-secret-hint')
     if (secretHint) {
       secretHint.textContent = st.hasClientSecret
         ? '钥匙串中已有 Client Secret；留空保持不变。'
         : '密钥保存在系统钥匙串，不写入配置文件或日志。'
     }
+
+    var disabled = driveBusy || !!st.running
+    $('drive-btn-save').disabled = disabled
     $('drive-btn-login').classList.toggle('hidden', !!st.authorized)
+    $('drive-btn-login').disabled = driveBusy || !st.configured || !!st.loginPending
     $('drive-btn-logout').classList.toggle('hidden', !st.authorized)
-    $('drive-btn-backup').disabled = !st.authorized || !!st.running
-    $('drive-btn-sync').disabled = !st.authorized || !!st.running
+    $('drive-btn-logout').disabled = driveBusy
+    $('drive-btn-backup').disabled = !st.authorized || disabled
+    $('drive-btn-sync').disabled = !st.authorized || disabled
     $('drive-btn-stop').classList.toggle('hidden', !st.running)
 
+    var hasFailures = (st.failedFiles > 0) || (Array.isArray(st.failures) && st.failures.length > 0)
+    var retryBtn = $('drive-btn-retry')
+    if (retryBtn) {
+      retryBtn.classList.toggle('hidden', !hasFailures || !st.authorized || !!st.running)
+      retryBtn.disabled = disabled
+    }
+
+    driveFolderUrl = st.folderUrl || ''
+    var openFolderBtn = $('drive-btn-open-folder')
+    if (openFolderBtn) {
+      openFolderBtn.classList.toggle('hidden', !driveFolderUrl)
+    }
+
+    var phaseIcon = $('drive-phase-icon')
+    if (phaseIcon) {
+      phaseIcon.classList.remove('text-ink-lo', 'text-ok', 'text-accent', 'text-err', 'text-warn', 'animate-pulse')
+      if (st.running) {
+        phaseIcon.textContent = '↻'
+        phaseIcon.classList.add('text-accent', 'animate-pulse')
+      } else if (st.phase === 'error' || hasFailures) {
+        phaseIcon.textContent = '!'
+        phaseIcon.classList.add('text-err')
+      } else if (st.phase === 'done') {
+        phaseIcon.textContent = '✓'
+        phaseIcon.classList.add('text-ok')
+      } else if (st.phase === 'stopped') {
+        phaseIcon.textContent = '■'
+        phaseIcon.classList.add('text-warn')
+      } else {
+        phaseIcon.textContent = '●'
+        phaseIcon.classList.add('text-ink-lo')
+      }
+    }
+
     $('drive-phase-text').textContent = drivePhaseLabel(st.phase)
+    var pctEl = $('drive-pct-text')
+    if (pctEl) pctEl.textContent = pct + '%'
+    $('drive-progress-bar').style.width = pct + '%'
+    $('drive-progress-bar').classList.toggle('bg-err', st.phase === 'error' || (!st.running && hasFailures))
+    $('drive-progress-bar').classList.toggle('bg-ok', !st.running && st.phase === 'done' && !hasFailures)
+    $('drive-progress-bar').classList.toggle('bg-accent', !!st.running || (st.phase !== 'done' && st.phase !== 'error' && !hasFailures))
+
     var counts = []
     if (st.totalFiles > 0) {
-      counts.push('已传 ' + st.uploadedFiles + '/' + st.totalFiles)
-      if (st.skippedFiles > 0) counts.push('去重跳过 ' + st.skippedFiles)
+      var processed = st.processedFiles || ((st.uploadedFiles || 0) + (st.skippedFiles || 0) + (st.failedFiles || 0))
+      counts.push('已处理 ' + processed + '/' + st.totalFiles)
+      if (st.uploadedFiles > 0) counts.push('上传 ' + st.uploadedFiles)
+      if (st.skippedFiles > 0) counts.push('跳过 ' + st.skippedFiles)
       if (st.failedFiles > 0) counts.push('失败 ' + st.failedFiles)
+    } else if (st.backedUpCount > 0 || st.notBackedUpCount > 0) {
+      counts.push('已备份 ' + st.backedUpCount + ' · 待备份 ' + st.notBackedUpCount)
     }
     if (st.bytesTotal > 0) {
       counts.push(formatDriveBytes(st.bytesUploaded) + ' / ' + formatDriveBytes(st.bytesTotal))
     }
     $('drive-count-text').textContent = counts.join(' · ')
-    var pct = st.bytesTotal > 0 ? Math.min(100, Math.round((st.bytesUploaded * 100) / st.bytesTotal)) : (st.phase === 'done' ? 100 : 0)
-    $('drive-progress-bar').style.width = pct + '%'
-    $('drive-current-file').textContent = st.currentFile ? ('当前文件：' + st.currentFile) : ''
+
+    var fileLine = ''
+    if (st.currentFile) {
+      fileLine = '当前文件：' + st.currentFile
+      if (st.currentFileSize > 0) {
+        fileLine += '（' + formatDriveBytes(st.currentFileSent) + ' / ' + formatDriveBytes(st.currentFileSize) + '）'
+      }
+    }
+    $('drive-current-file').textContent = fileLine
 
     var ts = []
-    if (st.lastBackupAt) ts.push('上次备份：' + st.lastBackupAt.replace('T', ' ').slice(0, 19))
-    if (st.lastSyncAt) ts.push('上次同步：' + st.lastSyncAt.replace('T', ' ').slice(0, 19))
+    if (st.lastBackupAt) ts.push('上次备份：' + formatDriveTime(st.lastBackupAt))
+    if (st.lastSyncAt) ts.push('上次同步：' + formatDriveTime(st.lastSyncAt))
+    if (st.lastSyncSummary) ts.push(st.lastSyncSummary)
     $('drive-timestamps').textContent = ts.join(' · ')
-    if (st.lastError) {
-      $('drive-status-msg').textContent = st.lastError
+
+    paintDriveFailures(st)
+    paintDriveHistory(st)
+
+    if (st.lastError && !driveBusy) {
+      setDriveBanner(st.lastError, 'err')
     }
   }
 
   function openDriveSettings() {
-    $('drive-status-msg').textContent = '读取状态中…'
+    setDriveBanner('读取状态中…', 'info')
     $('drive-dialog').showModal()
     app().DriveStatus().then(function (st) {
       $('drive-client-id').value = st.clientId || ''
       $('drive-client-secret').value = ''
       $('drive-folder-name').value = st.folderName || 'MuseTV'
-      $('drive-status-msg').textContent = ''
+      setDriveBanner('', '')
       paintDriveStatus(st)
     }).catch(function (err) {
-      $('drive-status-msg').textContent = '读取失败：' + err
+      setDriveBanner('读取失败：' + err, 'err')
     })
   }
 
   function saveDriveConfig(event) {
     event.preventDefault()
-    $('drive-status-msg').textContent = '保存配置中…'
+    if (driveBusy) return
+    setDriveBusy(true)
+    setDriveBanner('保存配置中…', 'info')
     app().DriveConfigure({
       clientId: $('drive-client-id').value.trim(),
       clientSecret: $('drive-client-secret').value,
       folderName: $('drive-folder-name').value.trim() || 'MuseTV',
     }).then(function (st) {
       $('drive-client-secret').value = ''
-      $('drive-status-msg').textContent = '配置已保存。'
+      setDriveBanner('配置已保存。', 'ok')
       paintDriveStatus(st)
     }).catch(function (err) {
-      $('drive-status-msg').textContent = '保存失败：' + err
+      setDriveBanner('保存失败：' + err, 'err')
+    }).finally(function () {
+      setDriveBusy(false)
     })
   }
 
   function beginDriveLogin() {
-    $('drive-status-msg').textContent = '正在打开 Google 授权页…'
+    if (driveBusy) return
+    setDriveBusy(true)
+    setDriveBanner('正在打开 Google 授权页…', 'info')
     app().DriveBeginLogin().then(function (res) {
-      $('drive-status-msg').textContent = (res && res.status) || '请在浏览器中完成授权。'
+      setDriveBanner((res && res.status) || '请在浏览器中完成授权。', 'info')
       return app().DriveStatus()
     }).then(paintDriveStatus).catch(function (err) {
-      $('drive-status-msg').textContent = '发起授权失败：' + err
+      setDriveBanner('发起授权失败：' + err, 'err')
+    }).finally(function () {
+      setDriveBusy(false)
     })
   }
 
   function logoutDrive() {
+    if (driveBusy) return
+    setDriveBusy(true)
     app().DriveLogout().then(function (st) {
-      $('drive-status-msg').textContent = '已退出 Google Drive 授权。'
+      setDriveBanner('已退出 Google Drive 授权。', 'ok')
       paintDriveStatus(st)
     }).catch(function (err) {
-      $('drive-status-msg').textContent = '退出失败：' + err
+      setDriveBanner('退出失败：' + err, 'err')
+    }).finally(function () {
+      setDriveBusy(false)
     })
   }
 
   function startDriveBackup() {
-    $('drive-status-msg').textContent = '开始云备份…'
+    if (driveBusy) return
+    setDriveBusy(true)
+    setDriveBanner('开始云备份…', 'info')
     app().DriveStartBackup().then(function (st) {
-      $('drive-status-msg').textContent = ''
+      setDriveBanner('', '')
       paintDriveStatus(st)
     }).catch(function (err) {
-      $('drive-status-msg').textContent = '启动备份失败：' + err
+      setDriveBanner('启动备份失败：' + err, 'err')
+    }).finally(function () {
+      setDriveBusy(false)
+    })
+  }
+
+  function retryDriveBackup() {
+    if (driveBusy) return
+    setDriveBusy(true)
+    setDriveBanner('正在重试失败项…', 'info')
+    var fn = app().DriveRetryFailed || app().DriveStartBackup
+    fn().then(function (st) {
+      setDriveBanner('', '')
+      paintDriveStatus(st)
+    }).catch(function (err) {
+      setDriveBanner('重试失败：' + err, 'err')
+    }).finally(function () {
+      setDriveBusy(false)
     })
   }
 
   function stopDriveBackup() {
     app().DriveStopBackup().then(function (st) {
-      $('drive-status-msg').textContent = '已请求停止备份。'
+      setDriveBanner('已请求停止备份。', 'info')
       paintDriveStatus(st)
     }).catch(function (err) {
-      $('drive-status-msg').textContent = '停止失败：' + err
+      setDriveBanner('停止失败：' + err, 'err')
     })
   }
 
   function syncDriveProgress() {
-    $('drive-status-msg').textContent = '同步进度中…'
+    if (driveBusy) return
+    setDriveBusy(true)
+    setDriveBanner('同步进度中…', 'info')
     app().DriveSyncProgress().then(function (res) {
-      $('drive-status-msg').textContent =
+      setDriveBanner(
         '已同步 ' + res.projectCount + ' 个项目、' + res.episodeCount + ' 集、' + res.manifestCount + ' 条媒体清单' +
-        (res.updatedEpisodes > 0 ? '（更新本地 ' + res.updatedEpisodes + ' 集）' : '')
+        (res.updatedEpisodes > 0 ? '（更新本地 ' + res.updatedEpisodes + ' 集）' : ''),
+        'ok'
+      )
       return app().DriveStatus()
     }).then(paintDriveStatus).catch(function (err) {
-      $('drive-status-msg').textContent = '同步失败：' + err
+      setDriveBanner('同步失败：' + err, 'err')
+    }).finally(function () {
+      setDriveBusy(false)
     })
+  }
+
+  function openDriveFolder() {
+    if (!driveFolderUrl) return
+    if (window.runtime && window.runtime.BrowserOpenURL) {
+      window.runtime.BrowserOpenURL(driveFolderUrl)
+    } else {
+      window.open(driveFolderUrl, '_blank', 'noopener,noreferrer')
+    }
   }
 
   function planFromForm() {

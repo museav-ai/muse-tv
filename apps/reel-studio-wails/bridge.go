@@ -261,6 +261,11 @@ func (a *App) DriveStartBackup() (DriveStatus, error) {
 	return a.engine.DriveStartBackup()
 }
 
+// DriveRetryFailed 重试上次云备份中的失败项。
+func (a *App) DriveRetryFailed() (DriveStatus, error) {
+	return a.engine.DriveRetryFailed()
+}
+
 // DriveStopBackup 停止正在进行的 Google Drive 备份。
 func (a *App) DriveStopBackup() DriveStatus {
 	return a.engine.DriveStopBackup()

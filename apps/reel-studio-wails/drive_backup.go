@@ -8,34 +8,92 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
+const driveHistoryLimit = 10
+
+// DriveFailure records a single failed file during a backup run.
+type DriveFailure struct {
+	File   string `json:"file"`
+	Reason string `json:"reason"`
+}
+
+// DriveRunRecord stores one backup/sync run in the local non-secret ring buffer (max 10).
+type DriveRunRecord struct {
+	Timestamp  string `json:"timestamp"`
+	Action     string `json:"action"` // backup | sync | retry
+	Status     string `json:"status"` // ok | partial | error | stopped
+	Uploaded   int    `json:"uploaded"`
+	Skipped    int    `json:"skipped"`
+	Failed     int    `json:"failed"`
+	Merged     int    `json:"merged"`
+	Bytes      int64  `json:"bytes"`
+	DurationMS int64  `json:"duration_ms"`
+	Error      string `json:"error,omitempty"`
+}
+
+// DriveTelemetryEvent is a structured non-secret log/telemetry event for Drive operations.
+type DriveTelemetryEvent struct {
+	Event      string `json:"event"`
+	Timestamp  string `json:"ts"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+	Uploaded   int    `json:"uploaded,omitempty"`
+	Skipped    int    `json:"skipped,omitempty"`
+	Failed     int    `json:"failed,omitempty"`
+	Merged     int    `json:"merged,omitempty"`
+	Bytes      int64  `json:"bytes,omitempty"`
+	ErrorCode  string `json:"error_code,omitempty"`
+}
+
+// DriveDiagnostics is a non-secret health summary attached to diagnostics/feedback payloads.
+type DriveDiagnostics struct {
+	Configured   bool   `json:"configured"`
+	Connected    bool   `json:"connected"`
+	BackedUp     int    `json:"backed_up"`
+	NotBackedUp  int    `json:"not_backed_up"`
+	LastBackupAt string `json:"last_backup_at,omitempty"`
+	LastSyncAt   string `json:"last_sync_at,omitempty"`
+	LastError    string `json:"last_error,omitempty"`
+}
+
 // DriveStatus reports Google Drive configuration, authorization, backup progress, and sync state.
 type DriveStatus struct {
-	Configured      bool   `json:"configured"`
-	ClientID        string `json:"clientId"`
-	HasClientSecret bool   `json:"hasClientSecret"`
-	Authorized      bool   `json:"authorized"`
-	LoginPending    bool   `json:"loginPending"`
-	FolderName      string `json:"folderName"`
-	FolderID        string `json:"folderId"`
-	Running         bool   `json:"running"`
-	Phase           string `json:"phase"`
-	CurrentFile     string `json:"currentFile"`
-	TotalFiles      int    `json:"totalFiles"`
-	UploadedFiles   int    `json:"uploadedFiles"`
-	SkippedFiles    int    `json:"skippedFiles"`
-	FailedFiles     int    `json:"failedFiles"`
-	BytesUploaded   int64  `json:"bytesUploaded"`
-	BytesTotal      int64  `json:"bytesTotal"`
-	LastBackupAt    string `json:"lastBackupAt"`
-	LastSyncAt      string `json:"lastSyncAt"`
-	LastError       string `json:"lastError"`
+	Configured       bool             `json:"configured"`
+	ClientID         string           `json:"clientId"`
+	HasClientSecret  bool             `json:"hasClientSecret"`
+	Authorized       bool             `json:"authorized"`
+	LoginPending     bool             `json:"loginPending"`
+	FolderName       string           `json:"folderName"`
+	FolderID         string           `json:"folderId"`
+	FolderURL        string           `json:"folderUrl"`
+	Running          bool             `json:"running"`
+	Phase            string           `json:"phase"`
+	CurrentFile      string           `json:"currentFile"`
+	CurrentFileSent  int64            `json:"currentFileSent"`
+	CurrentFileSize  int64            `json:"currentFileSize"`
+	TotalFiles       int              `json:"totalFiles"`
+	ProcessedFiles   int              `json:"processedFiles"`
+	UploadedFiles    int              `json:"uploadedFiles"`
+	SkippedFiles     int              `json:"skippedFiles"`
+	FailedFiles      int              `json:"failedFiles"`
+	BytesUploaded    int64            `json:"bytesUploaded"`
+	BytesTotal       int64            `json:"bytesTotal"`
+	BackedUpCount    int              `json:"backedUpCount"`
+	NotBackedUpCount int              `json:"notBackedUpCount"`
+	LastBackupAt     string           `json:"lastBackupAt"`
+	LastSyncAt       string           `json:"lastSyncAt"`
+	LastSyncSummary  string           `json:"lastSyncSummary"`
+	LastError        string           `json:"lastError"`
+	Failures         []DriveFailure   `json:"failures"`
+	History          []DriveRunRecord `json:"history"`
 }
 
 // DriveConfigureInput is the payload from the UI to save Google Drive OAuth settings.
@@ -121,29 +179,43 @@ type backupCandidate struct {
 	SHA256       string
 }
 
+type cachedFileHash struct {
+	size        int64
+	modUnixNano int64
+	sha256      string
+}
+
 // DriveBackupService coordinates Google Drive media backups and cloud progress sync.
 type DriveBackupService struct {
 	mu sync.Mutex
 
-	store  *StudioStore
-	client *GoogleDriveClient
-	emit   func(DriveStatus)
+	store   *StudioStore
+	client  *GoogleDriveClient
+	emit    func(DriveStatus)
+	onEvent func(DriveTelemetryEvent)
 
 	cancel context.CancelFunc
 	doneCh chan struct{}
 
-	phase         string
-	currentFile   string
-	totalFiles    int
-	uploadedFiles int
-	skippedFiles  int
-	failedFiles   int
-	bytesUploaded int64
-	bytesTotal    int64
-	lastBackupAt  string
-	lastSyncAt    string
-	lastError     string
-	manifest      map[string]DriveManifestItem
+	phase           string
+	currentFile     string
+	currentFileSent int64
+	currentFileSize int64
+	totalFiles      int
+	uploadedFiles   int
+	skippedFiles    int
+	failedFiles     int
+	bytesUploaded   int64
+	bytesTotal      int64
+	lastBackupAt    string
+	lastSyncAt      string
+	lastSyncSummary string
+	lastError       string
+	failures        []DriveFailure
+	history         []DriveRunRecord
+	manifest        map[string]DriveManifestItem
+	backedUpHashes  map[string]bool
+	hashCache       map[string]cachedFileHash
 }
 
 // NewDriveBackupService creates a backup service bound to a StudioStore and GoogleDriveClient.
@@ -151,18 +223,167 @@ func NewDriveBackupService(store *StudioStore, client *GoogleDriveClient) *Drive
 	if client == nil {
 		client = NewGoogleDriveClient("", nil)
 	}
-	return &DriveBackupService{
-		store:    store,
-		client:   client,
-		phase:    "idle",
-		manifest: map[string]DriveManifestItem{},
+	svc := &DriveBackupService{
+		store:          store,
+		client:         client,
+		phase:          "idle",
+		manifest:       map[string]DriveManifestItem{},
+		backedUpHashes: map[string]bool{},
+		hashCache:      map[string]cachedFileHash{},
 	}
+	if cfg, err := client.LoadConfig(); err == nil {
+		svc.lastBackupAt = cfg.LastBackupAt
+		svc.lastSyncAt = cfg.LastSyncAt
+		svc.lastSyncSummary = cfg.LastSyncSummary
+		svc.lastError = redactDriveError(cfg.LastError)
+		if len(cfg.History) > 0 {
+			limit := len(cfg.History)
+			if limit > driveHistoryLimit {
+				limit = driveHistoryLimit
+			}
+			svc.history = append([]DriveRunRecord(nil), cfg.History[:limit]...)
+		}
+		for _, h := range cfg.BackedUpHashes {
+			if strings.TrimSpace(h) != "" {
+				svc.backedUpHashes[h] = true
+			}
+		}
+	}
+	return svc
 }
 
 func (s *DriveBackupService) setEmitter(fn func(DriveStatus)) {
 	s.mu.Lock()
 	s.emit = fn
 	s.mu.Unlock()
+}
+
+func (s *DriveBackupService) setTelemetryHook(fn func(DriveTelemetryEvent)) {
+	s.mu.Lock()
+	s.onEvent = fn
+	s.mu.Unlock()
+}
+
+func (s *DriveBackupService) emitTelemetry(ev DriveTelemetryEvent) {
+	if ev.Timestamp == "" {
+		ev.Timestamp = nowISO()
+	}
+	if raw, err := json.Marshal(ev); err == nil {
+		log.Printf("[drive] %s", string(raw))
+	}
+	s.mu.Lock()
+	hook := s.onEvent
+	s.mu.Unlock()
+	if hook != nil {
+		hook(ev)
+	}
+}
+
+var driveSecretParamRe = regexp.MustCompile(`(?i)(client_secret|refresh_token|access_token|authorization|code_verifier|code)=([^&\s"']+)`)
+
+func redactDriveError(msg string) string {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return ""
+	}
+	msg = driveSecretParamRe.ReplaceAllString(msg, "$1=[REDACTED]")
+	if len(msg) > 240 {
+		msg = msg[:240] + "…"
+	}
+	return msg
+}
+
+func classifyDriveError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "invalid_grant") || strings.Contains(lower, "401") || strings.Contains(lower, "授权") || strings.Contains(lower, "token"):
+		return "auth_error"
+	case strings.Contains(lower, "client id") || strings.Contains(lower, "目录名"):
+		return "config_invalid"
+	case strings.Contains(lower, "500") || strings.Contains(lower, "502") || strings.Contains(lower, "503") || strings.Contains(lower, "429") || strings.Contains(lower, "http "):
+		return "api_error"
+	case strings.Contains(lower, "dial") || strings.Contains(lower, "timeout") || strings.Contains(lower, "connection") || strings.Contains(lower, "eof"):
+		return "network_error"
+	default:
+		return "internal_error"
+	}
+}
+
+func (s *DriveBackupService) recordHistoryLocked(rec DriveRunRecord) {
+	if rec.Timestamp == "" {
+		rec.Timestamp = nowISO()
+	}
+	rec.Error = redactDriveError(rec.Error)
+	next := make([]DriveRunRecord, 0, driveHistoryLimit)
+	next = append(next, rec)
+	for i := 0; i < len(s.history) && len(next) < driveHistoryLimit; i++ {
+		next = append(next, s.history[i])
+	}
+	s.history = next
+}
+
+func (s *DriveBackupService) persistLocalState() {
+	cfg, err := s.client.LoadConfig()
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	cfg.LastBackupAt = s.lastBackupAt
+	cfg.LastSyncAt = s.lastSyncAt
+	cfg.LastSyncSummary = s.lastSyncSummary
+	cfg.LastError = redactDriveError(s.lastError)
+	if len(s.history) > 0 {
+		cfg.History = append([]DriveRunRecord(nil), s.history...)
+	} else {
+		cfg.History = nil
+	}
+	hashes := make([]string, 0, len(s.backedUpHashes)+len(s.manifest))
+	seen := make(map[string]bool, len(s.backedUpHashes)+len(s.manifest))
+	for h := range s.backedUpHashes {
+		if h != "" && !seen[h] {
+			seen[h] = true
+			hashes = append(hashes, h)
+		}
+	}
+	for h := range s.manifest {
+		if h != "" && !seen[h] {
+			seen[h] = true
+			hashes = append(hashes, h)
+		}
+	}
+	sort.Strings(hashes)
+	cfg.BackedUpHashes = hashes
+	s.mu.Unlock()
+	_ = s.client.SaveConfig(cfg)
+}
+
+func (s *DriveBackupService) computeBackupCounts() (backedUp, notBackedUp int) {
+	if s.store == nil {
+		return 0, 0
+	}
+	candidates, err := s.collectBackupCandidates()
+	if err != nil {
+		return 0, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range candidates {
+		if _, ok := s.manifest[c.SHA256]; ok || s.backedUpHashes[c.SHA256] {
+			backedUp++
+		} else {
+			notBackedUp++
+		}
+	}
+	return backedUp, notBackedUp
 }
 
 func (s *DriveBackupService) notify() {
@@ -175,49 +396,91 @@ func (s *DriveBackupService) notify() {
 	}
 }
 
+// Diagnostics returns a non-secret health summary for diagnostics/feedback payloads.
+func (s *DriveBackupService) Diagnostics() DriveDiagnostics {
+	st := s.Status()
+	return DriveDiagnostics{
+		Configured:   st.Configured,
+		Connected:    st.Authorized,
+		BackedUp:     st.BackedUpCount,
+		NotBackedUp:  st.NotBackedUpCount,
+		LastBackupAt: st.LastBackupAt,
+		LastSyncAt:   st.LastSyncAt,
+		LastError:    redactDriveError(st.LastError),
+	}
+}
+
 // Status returns a snapshot of Google Drive state and active backup progress.
 func (s *DriveBackupService) Status() DriveStatus {
 	cfg, cfgErr := s.client.LoadConfig()
 	if cfgErr != nil {
 		cfg = driveConfig{FolderName: driveDefaultFolder}
 	}
+	backedUp, notBackedUp := s.computeBackupCounts()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lastErr := s.lastError
 	if cfgErr != nil && lastErr == "" {
-		lastErr = cfgErr.Error()
+		lastErr = redactDriveError(cfgErr.Error())
 	}
+	failures := make([]DriveFailure, len(s.failures))
+	copy(failures, s.failures)
+	history := make([]DriveRunRecord, len(s.history))
+	copy(history, s.history)
+	processed := s.uploadedFiles + s.skippedFiles + s.failedFiles
+
 	return DriveStatus{
-		Configured:      strings.TrimSpace(cfg.ClientID) != "",
-		ClientID:        cfg.ClientID,
-		HasClientSecret: s.client.HasClientSecret(),
-		Authorized:      s.client.IsAuthorized(),
-		LoginPending:    s.client.IsLoginPending(),
-		FolderName:      cfg.FolderName,
-		FolderID:        cfg.FolderID,
-		Running:         s.cancel != nil,
-		Phase:           s.phase,
-		CurrentFile:     s.currentFile,
-		TotalFiles:      s.totalFiles,
-		UploadedFiles:   s.uploadedFiles,
-		SkippedFiles:    s.skippedFiles,
-		FailedFiles:     s.failedFiles,
-		BytesUploaded:   s.bytesUploaded,
-		BytesTotal:      s.bytesTotal,
-		LastBackupAt:    s.lastBackupAt,
-		LastSyncAt:      s.lastSyncAt,
-		LastError:       lastErr,
+		Configured:       strings.TrimSpace(cfg.ClientID) != "",
+		ClientID:         cfg.ClientID,
+		HasClientSecret:  s.client.HasClientSecret(),
+		Authorized:       s.client.IsAuthorized(),
+		LoginPending:     s.client.IsLoginPending(),
+		FolderName:       cfg.FolderName,
+		FolderID:         cfg.FolderID,
+		FolderURL:        driveFolderURL(cfg.FolderID),
+		Running:          s.cancel != nil,
+		Phase:            s.phase,
+		CurrentFile:      s.currentFile,
+		CurrentFileSent:  s.currentFileSent,
+		CurrentFileSize:  s.currentFileSize,
+		TotalFiles:       s.totalFiles,
+		ProcessedFiles:   processed,
+		UploadedFiles:    s.uploadedFiles,
+		SkippedFiles:     s.skippedFiles,
+		FailedFiles:      s.failedFiles,
+		BytesUploaded:    s.bytesUploaded,
+		BytesTotal:       s.bytesTotal,
+		BackedUpCount:    backedUp,
+		NotBackedUpCount: notBackedUp,
+		LastBackupAt:     s.lastBackupAt,
+		LastSyncAt:       s.lastSyncAt,
+		LastSyncSummary:  s.lastSyncSummary,
+		LastError:        lastErr,
+		Failures:         failures,
+		History:          history,
 	}
 }
 
 // Configure saves OAuth client_id, optional client_secret (Keychain), and target folder name.
 func (s *DriveBackupService) Configure(in DriveConfigureInput) (DriveStatus, error) {
+	started := time.Now()
 	if _, err := s.client.Configure(in.ClientID, in.ClientSecret, in.FolderName); err != nil {
+		s.emitTelemetry(DriveTelemetryEvent{
+			Event:      "drive.config_saved",
+			DurationMS: time.Since(started).Milliseconds(),
+			ErrorCode:  classifyDriveError(err),
+		})
 		return s.Status(), err
 	}
 	s.mu.Lock()
 	s.lastError = ""
 	s.mu.Unlock()
+	s.persistLocalState()
+	s.emitTelemetry(DriveTelemetryEvent{
+		Event:      "drive.config_saved",
+		DurationMS: time.Since(started).Milliseconds(),
+	})
 	st := s.Status()
 	s.notify()
 	return st, nil
@@ -225,17 +488,42 @@ func (s *DriveBackupService) Configure(in DriveConfigureInput) (DriveStatus, err
 
 // BeginLogin starts the PKCE loopback OAuth flow.
 func (s *DriveBackupService) BeginLogin() (DriveLoginResult, error) {
+	started := time.Now()
+	s.emitTelemetry(DriveTelemetryEvent{Event: "drive.login_started"})
 	authURL, err := s.client.BeginLogin(func(cbErr error) {
+		dur := time.Since(started).Milliseconds()
 		s.mu.Lock()
 		if cbErr != nil {
-			s.lastError = cbErr.Error()
+			s.lastError = redactDriveError(cbErr.Error())
 		} else {
 			s.lastError = ""
 		}
 		s.mu.Unlock()
+		s.persistLocalState()
+		if cbErr != nil {
+			s.emitTelemetry(DriveTelemetryEvent{
+				Event:      "drive.login_failed",
+				DurationMS: dur,
+				ErrorCode:  classifyDriveError(cbErr),
+			})
+		} else {
+			s.emitTelemetry(DriveTelemetryEvent{
+				Event:      "drive.login_succeeded",
+				DurationMS: dur,
+			})
+		}
 		s.notify()
 	})
 	if err != nil {
+		s.mu.Lock()
+		s.lastError = redactDriveError(err.Error())
+		s.mu.Unlock()
+		s.persistLocalState()
+		s.emitTelemetry(DriveTelemetryEvent{
+			Event:      "drive.login_failed",
+			DurationMS: time.Since(started).Milliseconds(),
+			ErrorCode:  classifyDriveError(err),
+		})
 		return DriveLoginResult{}, err
 	}
 	s.notify()
@@ -255,6 +543,7 @@ func (s *DriveBackupService) Logout() (DriveStatus, error) {
 	s.lastError = ""
 	s.phase = "idle"
 	s.mu.Unlock()
+	s.persistLocalState()
 	st := s.Status()
 	s.notify()
 	return st, nil
@@ -262,6 +551,15 @@ func (s *DriveBackupService) Logout() (DriveStatus, error) {
 
 // StartBackup launches an asynchronous non-destructive backup of videos and covers to Google Drive.
 func (s *DriveBackupService) StartBackup() (DriveStatus, error) {
+	return s.startBackupWithAction("backup")
+}
+
+// RetryFailed re-runs backup focusing on previously failed items (already-uploaded items are skipped via hash dedup).
+func (s *DriveBackupService) RetryFailed() (DriveStatus, error) {
+	return s.startBackupWithAction("retry")
+}
+
+func (s *DriveBackupService) startBackupWithAction(action string) (DriveStatus, error) {
 	if s.store == nil {
 		return s.Status(), errNoStore
 	}
@@ -280,19 +578,23 @@ func (s *DriveBackupService) StartBackup() (DriveStatus, error) {
 	s.doneCh = doneCh
 	s.phase = "scanning"
 	s.currentFile = ""
+	s.currentFileSent = 0
+	s.currentFileSize = 0
 	s.totalFiles = 0
 	s.uploadedFiles = 0
 	s.skippedFiles = 0
 	s.failedFiles = 0
 	s.bytesUploaded = 0
 	s.bytesTotal = 0
+	s.failures = nil
 	s.lastError = ""
 	s.mu.Unlock()
 
+	s.emitTelemetry(DriveTelemetryEvent{Event: "drive.backup_started"})
 	s.notify()
 	go func() {
 		defer close(doneCh)
-		s.runBackup(ctx)
+		s.runBackup(ctx, action)
 	}()
 	return s.Status(), nil
 }
@@ -326,17 +628,73 @@ func (s *DriveBackupService) WaitBackup() {
 	}
 }
 
-func (s *DriveBackupService) runBackup(ctx context.Context) {
+func (s *DriveBackupService) runBackup(ctx context.Context, action string) {
+	started := time.Now()
+	var mergedCount int
+	var runErr error
+
 	defer func() {
+		dur := time.Since(started).Milliseconds()
 		s.mu.Lock()
 		s.cancel = nil
 		s.currentFile = ""
+		s.currentFileSent = 0
+		s.currentFileSize = 0
+		status := "ok"
+		errCode := ""
+		errMsg := s.lastError
+		switch s.phase {
+		case "stopped":
+			status = "stopped"
+			errCode = "canceled"
+		case "error":
+			status = "error"
+			errCode = classifyDriveError(runErr)
+			if errCode == "" {
+				errCode = "api_error"
+			}
+		default:
+			if s.failedFiles > 0 {
+				status = "partial"
+				errCode = "partial_failure"
+			}
+		}
+		rec := DriveRunRecord{
+			Timestamp:  nowISO(),
+			Action:     action,
+			Status:     status,
+			Uploaded:   s.uploadedFiles,
+			Skipped:    s.skippedFiles,
+			Failed:     s.failedFiles,
+			Merged:     mergedCount,
+			Bytes:      s.bytesUploaded,
+			DurationMS: dur,
+			Error:      errMsg,
+		}
+		s.recordHistoryLocked(rec)
+		uploaded := s.uploadedFiles
+		skipped := s.skippedFiles
+		failed := s.failedFiles
+		bytesDone := s.bytesUploaded
 		s.mu.Unlock()
+
+		s.persistLocalState()
+		s.emitTelemetry(DriveTelemetryEvent{
+			Event:      "drive.backup_finished",
+			DurationMS: dur,
+			Uploaded:   uploaded,
+			Skipped:    skipped,
+			Failed:     failed,
+			Merged:     mergedCount,
+			Bytes:      bytesDone,
+			ErrorCode:  errCode,
+		})
 		s.notify()
 	}()
 
 	candidates, err := s.collectBackupCandidates()
 	if err != nil {
+		runErr = err
 		s.failBackup(err)
 		return
 	}
@@ -355,6 +713,7 @@ func (s *DriveBackupService) runBackup(ctx context.Context) {
 
 	folderID, err := s.client.EnsureFolder(ctx, "")
 	if err != nil {
+		runErr = err
 		s.failBackup(err)
 		return
 	}
@@ -366,6 +725,7 @@ func (s *DriveBackupService) runBackup(ctx context.Context) {
 			if _, exists := s.manifest[hash]; !exists {
 				s.manifest[hash] = item
 			}
+			s.backedUpHashes[hash] = true
 		}
 		s.mu.Unlock()
 	}
@@ -373,6 +733,7 @@ func (s *DriveBackupService) runBackup(ctx context.Context) {
 	var completedBytes int64
 	for _, cand := range candidates {
 		if err := ctx.Err(); err != nil {
+			runErr = err
 			s.mu.Lock()
 			s.phase = "stopped"
 			s.lastError = "已手动停止备份"
@@ -382,6 +743,8 @@ func (s *DriveBackupService) runBackup(ctx context.Context) {
 
 		s.mu.Lock()
 		s.currentFile = cand.Name
+		s.currentFileSent = 0
+		s.currentFileSize = cand.Size
 		_, inLocalManifest := s.manifest[cand.SHA256]
 		s.mu.Unlock()
 		s.notify()
@@ -391,6 +754,8 @@ func (s *DriveBackupService) runBackup(ctx context.Context) {
 			s.mu.Lock()
 			s.skippedFiles++
 			s.bytesUploaded = completedBytes
+			s.currentFileSent = cand.Size
+			s.backedUpHashes[cand.SHA256] = true
 			s.mu.Unlock()
 			s.notify()
 			continue
@@ -399,16 +764,20 @@ func (s *DriveBackupService) runBackup(ctx context.Context) {
 		existing, findErr := s.client.FindFileByHash(ctx, folderID, cand.SHA256)
 		if findErr != nil {
 			if errors.Is(findErr, context.Canceled) {
+				runErr = findErr
 				s.mu.Lock()
 				s.phase = "stopped"
 				s.lastError = "已手动停止备份"
 				s.mu.Unlock()
 				return
 			}
+			reason := redactDriveError(findErr.Error())
 			s.mu.Lock()
 			s.failedFiles++
-			s.lastError = findErr.Error()
+			s.failures = append(s.failures, DriveFailure{File: cand.Name, Reason: reason})
+			s.lastError = reason
 			s.mu.Unlock()
+			s.notify()
 			continue
 		}
 		if existing != nil {
@@ -426,8 +795,10 @@ func (s *DriveBackupService) runBackup(ctx context.Context) {
 				MIME:         cand.MIME,
 				UploadedAt:   nowISO(),
 			}
+			s.backedUpHashes[cand.SHA256] = true
 			s.skippedFiles++
 			s.bytesUploaded = completedBytes
+			s.currentFileSent = cand.Size
 			s.mu.Unlock()
 			s.notify()
 			continue
@@ -444,25 +815,33 @@ func (s *DriveBackupService) runBackup(ctx context.Context) {
 				"muse_tv_kind":    cand.Kind,
 				"muse_tv_project": cand.ProjectID,
 			},
-			OnProgress: func(done, _ int64) {
+			OnProgress: func(done, total int64) {
 				s.mu.Lock()
 				s.bytesUploaded = baseBytes + done
+				s.currentFileSent = done
+				if total > 0 {
+					s.currentFileSize = total
+				}
 				s.mu.Unlock()
 				s.notify()
 			},
 		})
 		if upErr != nil {
 			if errors.Is(upErr, context.Canceled) {
+				runErr = upErr
 				s.mu.Lock()
 				s.phase = "stopped"
 				s.lastError = "已手动停止备份"
 				s.mu.Unlock()
 				return
 			}
+			reason := redactDriveError(upErr.Error())
 			s.mu.Lock()
 			s.failedFiles++
-			s.lastError = upErr.Error()
+			s.failures = append(s.failures, DriveFailure{File: cand.Name, Reason: reason})
+			s.lastError = reason
 			s.mu.Unlock()
+			s.notify()
 			continue
 		}
 
@@ -480,27 +859,33 @@ func (s *DriveBackupService) runBackup(ctx context.Context) {
 			MIME:         cand.MIME,
 			UploadedAt:   nowISO(),
 		}
+		s.backedUpHashes[cand.SHA256] = true
 		s.uploadedFiles++
 		s.bytesUploaded = completedBytes
+		s.currentFileSent = cand.Size
 		s.mu.Unlock()
 		s.notify()
 	}
 
 	s.mu.Lock()
 	s.phase = "syncing"
+	s.currentFile = ""
+	s.currentFileSent = 0
+	s.currentFileSize = 0
 	s.mu.Unlock()
 	s.notify()
 
-	if _, err := s.syncProgressWithContext(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		s.failBackup(err)
+	syncRes, syncErr := s.syncProgressWithContext(ctx)
+	if syncErr != nil && !errors.Is(syncErr, context.Canceled) {
+		runErr = syncErr
+		s.failBackup(syncErr)
 		return
 	}
+	mergedCount = syncRes.ProjectCount + syncRes.EpisodeCount
 
 	s.mu.Lock()
-	if s.failedFiles > 0 {
-		s.phase = "done"
-	} else {
-		s.phase = "done"
+	s.phase = "done"
+	if s.failedFiles == 0 {
 		s.lastError = ""
 	}
 	s.lastBackupAt = nowISO()
@@ -514,7 +899,7 @@ func (s *DriveBackupService) failBackup(err error) {
 		s.lastError = "已手动停止备份"
 	} else {
 		s.phase = "error"
-		s.lastError = err.Error()
+		s.lastError = redactDriveError(err.Error())
 	}
 	s.mu.Unlock()
 }
@@ -537,7 +922,7 @@ func (s *DriveBackupService) collectBackupCandidates() ([]backupCandidate, error
 		if err != nil || info.IsDir() {
 			return
 		}
-		hash, err := fileSHA256(clean)
+		hash, err := s.cachedFileSHA256(clean, info)
 		if err != nil || hash == "" {
 			return
 		}
@@ -650,6 +1035,26 @@ func sanitizeDriveFilename(name, ext string) string {
 	return name
 }
 
+func (s *DriveBackupService) cachedFileSHA256(path string, info os.FileInfo) (string, error) {
+	mod := info.ModTime().UnixNano()
+	sz := info.Size()
+	s.mu.Lock()
+	if c, ok := s.hashCache[path]; ok && c.size == sz && c.modUnixNano == mod && c.sha256 != "" {
+		s.mu.Unlock()
+		return c.sha256, nil
+	}
+	s.mu.Unlock()
+
+	h, err := fileSHA256(path)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.hashCache[path] = cachedFileHash{size: sz, modUnixNano: mod, sha256: h}
+	s.mu.Unlock()
+	return h, nil
+}
+
 func fileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -666,36 +1071,74 @@ func fileSHA256(path string) (string, error) {
 // SyncProgress pulls muse-tv-sync-state.json from Drive, merges deterministically by updated_at,
 // applies newer non-destructive episode progress locally, and pushes the merged state back.
 func (s *DriveBackupService) SyncProgress() (DriveSyncResult, error) {
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	res, err := s.syncProgressWithContext(ctx)
+	dur := time.Since(started).Milliseconds()
 	if err != nil {
+		errMsg := redactDriveError(err.Error())
 		s.mu.Lock()
-		s.lastError = err.Error()
+		s.lastError = errMsg
+		s.recordHistoryLocked(DriveRunRecord{
+			Timestamp:  nowISO(),
+			Action:     "sync",
+			Status:     "error",
+			DurationMS: dur,
+			Error:      errMsg,
+		})
 		s.mu.Unlock()
+		s.persistLocalState()
 		s.notify()
 		return DriveSyncResult{}, err
 	}
+	s.mu.Lock()
+	s.recordHistoryLocked(DriveRunRecord{
+		Timestamp:  nowISO(),
+		Action:     "sync",
+		Status:     "ok",
+		Merged:     res.ProjectCount + res.EpisodeCount,
+		DurationMS: dur,
+	})
+	s.mu.Unlock()
+	s.persistLocalState()
 	s.notify()
 	return res, nil
 }
 
 func (s *DriveBackupService) syncProgressWithContext(ctx context.Context) (DriveSyncResult, error) {
+	started := time.Now()
 	if s.store == nil {
 		return DriveSyncResult{}, errNoStore
 	}
 	if !s.client.IsAuthorized() {
-		return DriveSyncResult{}, errors.New("请先完成 Google Drive 授权登录")
+		err := errors.New("请先完成 Google Drive 授权登录")
+		s.emitTelemetry(DriveTelemetryEvent{
+			Event:      "drive.sync_finished",
+			DurationMS: time.Since(started).Milliseconds(),
+			ErrorCode:  classifyDriveError(err),
+		})
+		return DriveSyncResult{}, err
 	}
 
 	folderID, err := s.client.EnsureFolder(ctx, "")
 	if err != nil {
+		s.emitTelemetry(DriveTelemetryEvent{
+			Event:      "drive.sync_finished",
+			DurationMS: time.Since(started).Milliseconds(),
+			ErrorCode:  classifyDriveError(err),
+		})
 		return DriveSyncResult{}, err
 	}
 
 	localState := s.buildLocalSyncState()
 	remoteState, remoteFileID, err := s.loadRemoteSyncState(ctx, folderID)
 	if err != nil {
+		s.emitTelemetry(DriveTelemetryEvent{
+			Event:      "drive.sync_finished",
+			DurationMS: time.Since(started).Milliseconds(),
+			ErrorCode:  classifyDriveError(err),
+		})
 		return DriveSyncResult{}, err
 	}
 
@@ -713,6 +1156,11 @@ func (s *DriveBackupService) syncProgressWithContext(ctx context.Context) (Drive
 	}
 	upFile, err := s.client.UpsertJSONFile(ctx, folderID, remoteFileID, driveSyncFileName, payload)
 	if err != nil {
+		s.emitTelemetry(DriveTelemetryEvent{
+			Event:      "drive.sync_finished",
+			DurationMS: time.Since(started).Milliseconds(),
+			ErrorCode:  classifyDriveError(err),
+		})
 		return DriveSyncResult{}, err
 	}
 
@@ -723,13 +1171,28 @@ func (s *DriveBackupService) syncProgressWithContext(ctx context.Context) (Drive
 		}
 	}
 
+	summary := fmt.Sprintf("%d 项目 · %d 集 · %d 媒体", len(merged.Projects), len(merged.Episodes), len(merged.Manifest))
+	if updatedEpisodes > 0 {
+		summary += fmt.Sprintf("（更新 %d 集）", updatedEpisodes)
+	}
+
 	s.mu.Lock()
 	for hash, item := range merged.Manifest {
 		s.manifest[hash] = item
+		s.backedUpHashes[hash] = true
 	}
 	s.lastSyncAt = merged.UpdatedAt
-	s.lastError = ""
+	s.lastSyncSummary = summary
+	if s.failedFiles == 0 {
+		s.lastError = ""
+	}
 	s.mu.Unlock()
+
+	s.emitTelemetry(DriveTelemetryEvent{
+		Event:      "drive.sync_finished",
+		DurationMS: time.Since(started).Milliseconds(),
+		Merged:     len(merged.Projects) + len(merged.Episodes),
+	})
 
 	return DriveSyncResult{
 		SyncedAt:        merged.UpdatedAt,

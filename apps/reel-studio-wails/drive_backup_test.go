@@ -222,10 +222,6 @@ func (m *mockDriveServer) handleDownloadFile(w http.ResponseWriter, r *http.Requ
 func (m *mockDriveServer) handleInitResumable(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.failUpload {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
 	var meta struct {
 		Name          string            `json:"name"`
 		Parents       []string          `json:"parents"`
@@ -233,6 +229,10 @@ func (m *mockDriveServer) handleInitResumable(w http.ResponseWriter, r *http.Req
 	}
 	if err := json.NewDecoder(r.Body).Decode(&meta); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if m.failUpload && meta.Name != driveSyncFileName {
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	var total int64
@@ -586,5 +586,223 @@ func TestDriveErrorHandling(t *testing.T) {
 	}
 	if st.Authorized {
 		t.Fatal("expected Authorized=false after Logout")
+	}
+}
+
+func TestDriveFolderURLHistoryRetryAndPersistence(t *testing.T) {
+	srv := newMockDriveServer(t)
+	secrets := newMemoryDriveSecrets()
+	_ = secrets.Set(driveRefreshTokenKey, "mock-refresh-token")
+	client := srv.newClient(t, secrets)
+	if _, err := client.Configure("client-123.apps.googleusercontent.com", "secret-val-999", "MuseTV"); err != nil {
+		t.Fatal(err)
+	}
+
+	store := openTestStore(t, t.TempDir())
+	proj, err := store.AddProject("测试短剧", ProjectKindSeries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddAsset(proj.ID, "成片A", "video/mp4", []byte("VIDEO-A-BYTES"), map[string]any{"source": "muse-tv"}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewDriveBackupService(store, client)
+	// Before folder is created, folderUrl is empty and 1 file is not backed up.
+	st0 := svc.Status()
+	if st0.FolderURL != "" {
+		t.Fatalf("expected empty FolderURL before folder creation, got %q", st0.FolderURL)
+	}
+	if st0.NotBackedUpCount != 1 || st0.BackedUpCount != 0 {
+		t.Fatalf("expected 0 backed up / 1 not backed up, got %d / %d", st0.BackedUpCount, st0.NotBackedUpCount)
+	}
+
+	// Simulate upload failure -> failures list populated, retryable.
+	srv.failUpload = true
+	if _, err := svc.StartBackup(); err != nil {
+		t.Fatalf("StartBackup failed: %v", err)
+	}
+	svc.WaitBackup()
+
+	stFail := svc.Status()
+	if stFail.FolderID == "" || stFail.FolderURL != "https://drive.google.com/drive/folders/"+stFail.FolderID {
+		t.Fatalf("expected valid FolderURL, got id=%q url=%q", stFail.FolderID, stFail.FolderURL)
+	}
+	if stFail.FailedFiles != 1 || len(stFail.Failures) != 1 {
+		t.Fatalf("expected 1 failure, got failedFiles=%d failures=%+v", stFail.FailedFiles, stFail.Failures)
+	}
+	if len(stFail.History) != 1 || stFail.History[0].Status != "partial" || stFail.History[0].Action != "backup" {
+		t.Fatalf("unexpected history after failed backup: %+v", stFail.History)
+	}
+
+	// Retry failed items after server recovers.
+	srv.failUpload = false
+	if _, err := svc.RetryFailed(); err != nil {
+		t.Fatalf("RetryFailed failed: %v", err)
+	}
+	svc.WaitBackup()
+
+	stRetry := svc.Status()
+	if stRetry.FailedFiles != 0 || len(stRetry.Failures) != 0 || stRetry.UploadedFiles != 1 {
+		t.Fatalf("expected retry to succeed cleanly, got failed=%d uploaded=%d failures=%+v", stRetry.FailedFiles, stRetry.UploadedFiles, stRetry.Failures)
+	}
+	if stRetry.BackedUpCount != 1 || stRetry.NotBackedUpCount != 0 {
+		t.Fatalf("expected 1 backed up / 0 not backed up, got %d / %d", stRetry.BackedUpCount, stRetry.NotBackedUpCount)
+	}
+	if stRetry.LastBackupAt == "" || stRetry.LastSyncAt == "" || stRetry.LastSyncSummary == "" {
+		t.Fatalf("expected persisted timestamps & sync summary, got backup=%q sync=%q summary=%q", stRetry.LastBackupAt, stRetry.LastSyncAt, stRetry.LastSyncSummary)
+	}
+	if len(stRetry.History) != 2 || stRetry.History[0].Action != "retry" || stRetry.History[0].Status != "ok" {
+		t.Fatalf("expected retry record at history[0], got %+v", stRetry.History)
+	}
+
+	// Ring buffer cap at 10 runs + persistence across service restart.
+	for i := 0; i < 12; i++ {
+		if _, err := svc.SyncProgress(); err != nil {
+			t.Fatalf("SyncProgress %d failed: %v", i, err)
+		}
+	}
+	reloaded := NewDriveBackupService(store, client)
+	stReloaded := reloaded.Status()
+	if len(stReloaded.History) != driveHistoryLimit {
+		t.Fatalf("expected history ring buffer capped at %d, got %d", driveHistoryLimit, len(stReloaded.History))
+	}
+	if stReloaded.LastBackupAt == "" || stReloaded.LastSyncAt == "" || stReloaded.LastSyncSummary == "" {
+		t.Fatalf("expected state to persist across restarts: %+v", stReloaded)
+	}
+	if stReloaded.BackedUpCount != 1 || stReloaded.NotBackedUpCount != 0 {
+		t.Fatalf("expected backed-up counts to persist across restarts, got %d / %d", stReloaded.BackedUpCount, stReloaded.NotBackedUpCount)
+	}
+}
+
+func TestDriveTelemetryAndDiagnosticsRedaction(t *testing.T) {
+	srv := newMockDriveServer(t)
+	secrets := newMemoryDriveSecrets()
+	client := srv.newClient(t, secrets)
+	store := openTestStore(t, t.TempDir())
+	svc := NewDriveBackupService(store, client)
+
+	var mu sync.Mutex
+	var events []DriveTelemetryEvent
+	svc.setTelemetryHook(func(ev DriveTelemetryEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+
+	const (
+		secretVal = "TOP-SECRET-CLIENT-999"
+		authCode  = "SUPER-SECRET-AUTH-CODE-777"
+	)
+
+	// 1. Configure emits drive.config_saved
+	if _, err := svc.Configure(DriveConfigureInput{
+		ClientID:     "client-123.apps.googleusercontent.com",
+		ClientSecret: secretVal,
+		FolderName:   "MuseTV",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Login flow emits drive.login_started + drive.login_succeeded
+	loginRes, err := svc.BeginLogin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(loginRes.AuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbURL := fmt.Sprintf("%s?code=%s&state=%s", parsed.Query().Get("redirect_uri"), authCode, url.QueryEscape(parsed.Query().Get("state")))
+	resp, err := http.Get(cbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !client.IsAuthorized() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !client.IsAuthorized() {
+		t.Fatal("expected login to succeed")
+	}
+
+	// 3. Backup emits drive.backup_started + drive.sync_finished + drive.backup_finished
+	if _, err := svc.StartBackup(); err != nil {
+		t.Fatal(err)
+	}
+	svc.WaitBackup()
+
+	// 4. Failed login attempt (unconfigured client) emits drive.login_failed
+	client2 := srv.newClient(t, newMemoryDriveSecrets())
+	svc2 := NewDriveBackupService(store, client2)
+	svc2.setTelemetryHook(func(ev DriveTelemetryEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	if _, err := svc2.BeginLogin(); err == nil {
+		t.Fatal("expected BeginLogin without client_id to fail")
+	}
+
+	// Verify all 7 required telemetry event names were emitted
+	seen := map[string]bool{}
+	mu.Lock()
+	evJSON, _ := json.Marshal(events)
+	for _, ev := range events {
+		seen[ev.Event] = true
+	}
+	mu.Unlock()
+	for _, want := range []string{
+		"drive.config_saved",
+		"drive.login_started",
+		"drive.login_succeeded",
+		"drive.login_failed",
+		"drive.backup_started",
+		"drive.backup_finished",
+		"drive.sync_finished",
+	} {
+		if !seen[want] {
+			t.Errorf("missing expected telemetry event %q (got %v)", want, seen)
+		}
+	}
+
+	// Verify zero secrets in telemetry, persisted config, and feedback diagnostics payload
+	if strings.Contains(string(evJSON), secretVal) || strings.Contains(string(evJSON), authCode) || strings.Contains(string(evJSON), "mock-refresh-token") {
+		t.Fatalf("secret leaked into telemetry events: %s", string(evJSON))
+	}
+
+	rawCfg, err := os.ReadFile(client.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawCfg), secretVal) || strings.Contains(string(rawCfg), authCode) || strings.Contains(string(rawCfg), "mock-refresh-token") {
+		t.Fatalf("secret leaked into google_drive.json: %s", string(rawCfg))
+	}
+
+	// Verify feedback diagnostics payload contains Drive health summary and no secrets
+	app := &App{engine: &Engine{store: store, drive: svc}}
+	fb := app.buildFeedbackPayload("bug", "sync issue", "details", "")
+	fbJSON, _ := json.Marshal(fb)
+	if strings.Contains(string(fbJSON), secretVal) || strings.Contains(string(fbJSON), authCode) || strings.Contains(string(fbJSON), "mock-refresh-token") {
+		t.Fatalf("secret leaked into feedback diagnostics: %s", string(fbJSON))
+	}
+	diagMap, ok := fb["diagnostics"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected diagnostics map in feedback payload, got %T", fb["diagnostics"])
+	}
+	driveDiag, ok := diagMap["drive"].(DriveDiagnostics)
+	if !ok {
+		t.Fatalf("expected DriveDiagnostics in diagnostics.drive, got %T", diagMap["drive"])
+	}
+	if !driveDiag.Configured || !driveDiag.Connected || driveDiag.LastBackupAt == "" || driveDiag.LastSyncAt == "" {
+		t.Fatalf("unexpected DriveDiagnostics: %+v", driveDiag)
+	}
+
+	// Verify redactDriveError scrubs query/secret tokens
+	redacted := redactDriveError("oauth failed: client_secret=abc123&refresh_token=xyz&code=999")
+	if strings.Contains(redacted, "abc123") || strings.Contains(redacted, "xyz") || strings.Contains(redacted, "999") {
+		t.Fatalf("redactDriveError failed to scrub secrets: %q", redacted)
 	}
 }

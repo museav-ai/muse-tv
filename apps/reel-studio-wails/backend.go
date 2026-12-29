@@ -446,6 +446,11 @@ func (e *Engine) DriveStartBackup() (DriveStatus, error) {
 	return e.driveService().StartBackup()
 }
 
+// DriveRetryFailed 重试上次云备份中失败的文件。
+func (e *Engine) DriveRetryFailed() (DriveStatus, error) {
+	return e.driveService().RetryFailed()
+}
+
 // DriveStopBackup 停止正在进行的云备份任务。
 func (e *Engine) DriveStopBackup() DriveStatus {
 	return e.driveService().StopBackup()
@@ -454,4 +459,9 @@ func (e *Engine) DriveStopBackup() DriveStatus {
 // DriveSyncProgress 同步项目与剧集进度元数据（muse-tv-sync-state.json）。
 func (e *Engine) DriveSyncProgress() (DriveSyncResult, error) {
 	return e.driveService().SyncProgress()
+}
+
+// DriveDiagnostics 返回不含任何密钥的 Google Drive 健康摘要（用于诊断与反馈）。
+func (e *Engine) DriveDiagnostics() DriveDiagnostics {
+	return e.driveService().Diagnostics()
 }

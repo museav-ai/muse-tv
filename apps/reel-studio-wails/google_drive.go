@@ -38,12 +38,26 @@ const (
 // driveConfig stores non-secret Google Drive configuration in ~/.muse-tv/google_drive.json (0600).
 // Credentials (client_secret, refresh_token) are NEVER written here.
 type driveConfig struct {
-	ClientID     string `json:"client_id"`
-	FolderName   string `json:"folder_name,omitempty"`
-	FolderID     string `json:"folder_id,omitempty"`
-	SyncFileID   string `json:"sync_file_id,omitempty"`
-	AccountEmail string `json:"account_email,omitempty"`
-	UpdatedAt    string `json:"updated_at,omitempty"`
+	ClientID        string           `json:"client_id"`
+	FolderName      string           `json:"folder_name,omitempty"`
+	FolderID        string           `json:"folder_id,omitempty"`
+	SyncFileID      string           `json:"sync_file_id,omitempty"`
+	AccountEmail    string           `json:"account_email,omitempty"`
+	UpdatedAt       string           `json:"updated_at,omitempty"`
+	LastBackupAt    string           `json:"last_backup_at,omitempty"`
+	LastSyncAt      string           `json:"last_sync_at,omitempty"`
+	LastSyncSummary string           `json:"last_sync_summary,omitempty"`
+	LastError       string           `json:"last_error,omitempty"`
+	History         []DriveRunRecord `json:"history,omitempty"`
+	BackedUpHashes  []string         `json:"backed_up_hashes,omitempty"`
+}
+
+func driveFolderURL(folderID string) string {
+	id := strings.TrimSpace(folderID)
+	if id == "" {
+		return ""
+	}
+	return "https://drive.google.com/drive/folders/" + url.PathEscape(id)
 }
 
 // driveSecretStore abstracts secret persistence (macOS Keychain via /usr/bin/security,

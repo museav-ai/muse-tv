@@ -36,8 +36,7 @@ var museTVVersion = func() string {
 	return cfg.Info.ProductVersion
 }()
 
-// SubmitFeedback 提交应用内问题反馈到 CS 统一反馈 API。
-func (a *App) SubmitFeedback(kind, title, body, contact string) (map[string]any, error) {
+func (a *App) buildFeedbackPayload(kind, title, body, contact string) map[string]any {
 	if kind != "bug" && kind != "request" && kind != "question" {
 		kind = "request"
 	}
@@ -52,6 +51,17 @@ func (a *App) SubmitFeedback(kind, title, body, contact string) (map[string]any,
 	if c := strings.TrimSpace(contact); c != "" {
 		payload["contact"] = c
 	}
+	if a != nil && a.engine != nil {
+		payload["diagnostics"] = map[string]any{
+			"drive": a.engine.DriveDiagnostics(),
+		}
+	}
+	return payload
+}
+
+// SubmitFeedback 提交应用内问题反馈到 CS 统一反馈 API。
+func (a *App) SubmitFeedback(kind, title, body, contact string) (map[string]any, error) {
+	payload := a.buildFeedbackPayload(kind, title, body, contact)
 	raw, _ := json.Marshal(payload)
 	req, _ := http.NewRequest("POST", museTVFeedback, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
