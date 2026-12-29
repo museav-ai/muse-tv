@@ -3555,7 +3555,27 @@
     var upNotes = document.getElementById('update-notes-text')
     var upInstall = document.getElementById('update-install')
     var upClose = document.getElementById('update-close')
+    var upProgress = document.getElementById('update-progress')
+    var upRelease = document.getElementById('update-release-link')
     var latestAssetUrl = ''
+    var latestReleaseUrl = 'https://github.com/museav-ai/muse-tv/releases/latest'
+    if (window.runtime && window.runtime.EventsOn) {
+      window.runtime.EventsOn('update:progress', function (progress) {
+        var done = Number(progress && progress.done) || 0
+        var total = Number(progress && progress.total) || 0
+        if (upProgress && total > 0) {
+          upProgress.classList.remove('hidden')
+          upProgress.value = Math.min(100, done / total * 100)
+        }
+        if (upText && total > 0) upText.textContent = '正在下载更新：' + (done / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB（' + Math.floor(done / total * 100) + '%）'
+      })
+    }
+    if (upRelease) {
+      upRelease.addEventListener('click', function (e) {
+        e.preventDefault()
+        if (window.runtime && window.runtime.BrowserOpenURL) window.runtime.BrowserOpenURL(latestReleaseUrl)
+      })
+    }
     if (upBtn && upDialog) {
       if (upClose) upClose.addEventListener('click', function () { upDialog.close() })
       upBtn.addEventListener('click', function () {
@@ -3563,12 +3583,16 @@
         if (upText) upText.textContent = '正在检查最新版本…'
         if (upNotes) upNotes.textContent = ''
         if (upInstall) upInstall.classList.add('hidden')
+        if (upRelease) upRelease.classList.add('hidden')
+        if (upProgress) { upProgress.classList.add('hidden'); upProgress.value = 0 }
         upDialog.showModal()
         if (!api || !api.CheckUpdate) {
           if (upText) upText.textContent = '仅桌面端支持检查更新'
           return
         }
         api.CheckUpdate().then(function (info) {
+          latestReleaseUrl = info.release_url || latestReleaseUrl
+          if (upRelease) upRelease.href = latestReleaseUrl
           if (info.update_available) {
             if (upText) upText.textContent = '发现新版本 v' + info.latest + '（当前 v' + info.current + '）'
             if (upNotes) upNotes.textContent = info.notes || ''
@@ -3590,10 +3614,13 @@
           // 更新会重启应用，正在做的片子会断
           if (state.running) { if (upText) upText.textContent = '正在制作，等这条做完再更新。'; return }
           upInstall.disabled = true
+          if (upRelease) upRelease.classList.add('hidden')
+          if (upProgress) { upProgress.classList.remove('hidden'); upProgress.value = 0 }
           if (upText) upText.textContent = '正在下载，完成后会自动重启…'
           api.InstallUpdate(latestAssetUrl).catch(function (err) {
             upInstall.disabled = false
             if (upText) upText.textContent = '更新失败：' + String(err)
+            if (upRelease) upRelease.classList.remove('hidden')
           })
         })
       }

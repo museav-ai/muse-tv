@@ -865,6 +865,8 @@
     <dialog id="update-dialog" class="w-[460px] max-w-[92vw] rounded-lg border border-line bg-surface p-5 shadow-pop" aria-labelledby="update-title">
       <h2 id="update-title" class="text-base font-semibold">版本检查与热更新</h2>
       <p id="update-status-text" class="help mt-2">正在检查…</p>
+      <progress id="update-progress" class="mt-3 hidden w-full" max="100" value="0" aria-label="更新下载进度"></progress>
+      <a id="update-release-link" class="help mt-2 hidden underline" href="https://github.com/museav-ai/muse-tv/releases/latest">下载失败？打开发布页手动下载</a>
       <pre id="update-notes-text" class="mt-3 max-h-40 overflow-auto rounded border border-line bg-paper p-3 text-2xs whitespace-pre-wrap"></pre>
       <div class="mt-4 flex justify-end gap-2">
         <button id="update-close" type="button" class="btn btn-ghost btn-sm">关闭</button>

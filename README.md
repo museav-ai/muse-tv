@@ -117,7 +117,7 @@ muse·tv 是 macOS 桌面应用。一个短剧项目可以有十几集、几十�
 
 **Windows**：解压后双击 `muse-tv.exe`。安装包自带离线资源（Chrome、ffmpeg、中文语音模型、MuseAV CLI），不需另装 Node。当前 Windows 包**未签名**，SmartScreen 会提示「已保护你的电脑」——点「更多信息」→「仍要运行」。运行依赖 WebView2（Windows 10/11 通常自带）。
 
-只支持手动下载安装，不会自动升级。
+可在应用内检查并安装更新，也可以从发布页手动下载安装。
 
 ## 使用前了解
 

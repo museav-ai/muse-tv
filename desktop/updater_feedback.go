@@ -2,11 +2,12 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,12 +17,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const (
-	museTVRepoAPI  = "https://api.github.com/repos/museav-ai/muse-tv/releases/latest"
-	museTVFeedback = "https://api.webkubor.online/v1/feedback/submit"
-)
+const updateDownloadIdleTimeout = 45 * time.Second
+const updateDownloadAttempts = 6
+
+var museTVRepoAPI = "https://api.github.com/repos/museav-ai/muse-tv/releases/latest"
+
+const museTVFeedback = "https://api.webkubor.online/v1/feedback/submit"
 
 //go:embed wails.json
 var desktopConfig []byte
@@ -134,6 +139,7 @@ func (a *App) CheckUpdate() (map[string]any, error) {
 		Assets  []struct {
 			Name   string `json:"name"`
 			Digest string `json:"digest"`
+			Size   int64  `json:"size"`
 			URL    string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
@@ -145,10 +151,12 @@ func (a *App) CheckUpdate() (map[string]any, error) {
 		return nil, err
 	}
 	assetURL, digest := "", ""
+	var assetSize int64
 	filename := fmt.Sprintf("muse-tv-%s-%s-%s.zip", latest, runtime.GOOS, runtime.GOARCH)
 	for _, asset := range rel.Assets {
 		if runtime.GOOS == "darwin" && asset.Name == filename && asset.URL == "https://github.com/museav-ai/muse-tv/releases/download/"+rel.TagName+"/"+filename && strings.HasPrefix(asset.Digest, "sha256:") {
 			assetURL, digest = asset.URL, asset.Digest
+			assetSize = asset.Size
 			break
 		}
 	}
@@ -159,6 +167,7 @@ func (a *App) CheckUpdate() (map[string]any, error) {
 		"release_url":      rel.HTMLURL,
 		"asset_url":        assetURL,
 		"asset_digest":     digest,
+		"asset_size":       assetSize,
 		"notes":            rel.Body,
 	}, nil
 }
@@ -175,33 +184,24 @@ func (a *App) InstallUpdate(assetURL string) error {
 	if runtime.GOOS != "darwin" || info["update_available"] != true || info["asset_url"] != assetURL {
 		return fmt.Errorf("安装包已变更，请重新检查更新")
 	}
-	cli := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := cli.Get(assetURL)
+	assetSize, ok := info["asset_size"].(int64)
+	if !ok || assetSize <= 0 {
+		return fmt.Errorf("发布信息缺少安装包大小，请打开发布页手动下载")
+	}
+	assetDigest, ok := info["asset_digest"].(string)
+	if !ok || !strings.HasPrefix(assetDigest, "sha256:") {
+		return fmt.Errorf("发布信息缺少 SHA256，请打开发布页手动下载")
+	}
+	progress := func(done, total int64) {
+		if a.ctx != nil {
+			wailsruntime.EventsEmit(a.ctx, "update:progress", map[string]int64{"done": done, "total": total})
+		}
+	}
+	tmpPath, err := downloadUpdate(assetURL, assetSize, strings.TrimPrefix(assetDigest, "sha256:"), updateDownloadIdleTimeout, updateDownloadAttempts, progress)
 	if err != nil {
-		return fmt.Errorf("下载更新失败: %w", err)
+		return fmt.Errorf("更新下载失败：%w", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("下载更新返回 HTTP %d", resp.StatusCode)
-	}
-	tmp, err := os.CreateTemp("", "musetv-update-*.zip")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	hash := sha256.New()
-	_, err = io.Copy(io.MultiWriter(tmp, hash), resp.Body)
-	closeErr := tmp.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if info["asset_digest"] != fmt.Sprintf("sha256:%x", hash.Sum(nil)) {
-		return fmt.Errorf("安装包校验失败，请重新检查更新")
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -210,21 +210,39 @@ func (a *App) InstallUpdate(assetURL string) error {
 	if filepath.Base(currentApp) != "muse-tv.app" {
 		return fmt.Errorf("请从 muse-tv.app 内运行更新")
 	}
+	if err := applyUpdateArchive(tmpPath, currentApp, func(next string) error {
+		if err := exec.Command("codesign", "--verify", "--deep", "--strict", next).Run(); err != nil {
+			return fmt.Errorf("应用签名校验失败：%w", err)
+		}
+		return nil
+	}, func(app string) error {
+		return exec.Command("open", "-n", app).Run()
+	}); err != nil {
+		return err
+	}
+	_ = os.Remove(tmpPath)
+	os.Exit(0)
+	return nil
+}
+
+func applyUpdateArchive(archivePath, currentApp string, verify func(string) error, launch func(string) error) error {
 	stageDir, err := os.MkdirTemp(filepath.Dir(currentApp), ".musetv-stage-*")
 	if err != nil {
-		return err
+		return fmt.Errorf("创建临时安装目录失败：%w", err)
 	}
 	defer func() {
 		if stageDir != "" {
 			os.RemoveAll(stageDir)
 		}
 	}()
-	if out, err := exec.Command("ditto", "-xk", tmpPath, stageDir).CombinedOutput(); err != nil {
+	if out, err := exec.Command("ditto", "-xk", archivePath, stageDir).CombinedOutput(); err != nil {
 		return fmt.Errorf("解压失败: %v (%s)", err, string(out))
 	}
 	next := filepath.Join(stageDir, "muse-tv.app")
-	if err := exec.Command("codesign", "--verify", "--deep", "--strict", next).Run(); err != nil {
-		return fmt.Errorf("应用签名校验失败: %w", err)
+	if verify != nil {
+		if err := verify(next); err != nil {
+			return err
+		}
 	}
 	backup := filepath.Join(stageDir, "previous.app")
 	if err := os.Rename(currentApp, backup); err != nil {
@@ -237,12 +255,162 @@ func (a *App) InstallUpdate(assetURL string) error {
 		}
 		return fmt.Errorf("写入新版本失败: %w", err)
 	}
-	if err := exec.Command("open", "-n", currentApp).Run(); err != nil {
+	if launch != nil {
+		if err := launch(currentApp); err != nil {
+			stageDir = ""
+			return fmt.Errorf("无法启动新版本，原应用保留在 %s: %w", backup, err)
+		}
+	}
+	if launch == nil {
 		stageDir = ""
-		return fmt.Errorf("无法启动新版本，原应用保留在 %s: %w", backup, err)
+		return fmt.Errorf("缺少启动新版本的操作，原应用保留在 %s", backup)
 	}
 	os.RemoveAll(stageDir)
-	os.Remove(tmpPath)
-	os.Exit(0)
 	return nil
+}
+
+type idleTimeoutConn struct {
+	net.Conn
+	timeout time.Duration
+}
+
+func (c idleTimeoutConn) Read(p []byte) (int, error) {
+	if err := c.Conn.SetReadDeadline(time.Now().Add(c.timeout)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(p)
+}
+
+func downloadUpdate(assetURL string, expectedSize int64, expectedSHA string, idleTimeout time.Duration, maxAttempts int, progress func(done, total int64)) (string, error) {
+	if expectedSize <= 0 || idleTimeout <= 0 || maxAttempts <= 0 {
+		return "", fmt.Errorf("发布信息无效")
+	}
+	tmp, err := os.CreateTemp("", "musetv-update-*.zip")
+	if err != nil {
+		return "", fmt.Errorf("创建临时下载文件失败：%w", err)
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return "", fmt.Errorf("关闭临时下载文件失败：%w", err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			os.Remove(tmpPath)
+		}
+	}()
+
+	dialer := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dialer.DialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return idleTimeoutConn{Conn: conn, timeout: idleTimeout}, nil
+		},
+		TLSHandshakeTimeout:   20 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		file, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return "", fmt.Errorf("打开临时下载文件失败：%w", err)
+		}
+		offset, err := file.Seek(0, io.SeekEnd)
+		if err != nil {
+			file.Close()
+			return "", fmt.Errorf("读取续传位置失败：%w", err)
+		}
+		if offset > expectedSize {
+			file.Close()
+			return "", fmt.Errorf("下载大小异常：已收到 %d 字节，发布记录为 %d 字节", offset, expectedSize)
+		}
+		req, err := http.NewRequest(http.MethodGet, assetURL, nil)
+		if err != nil {
+			file.Close()
+			return "", fmt.Errorf("安装包地址无效：%w", err)
+		}
+		req.Header.Set("User-Agent", "muse-tv-updater")
+		if offset > 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		}
+		resp, requestErr := client.Do(req)
+		if requestErr != nil {
+			file.Close()
+			lastErr = requestErr
+		} else {
+			if offset > 0 && resp.StatusCode == http.StatusOK {
+				if err := file.Truncate(0); err != nil {
+					resp.Body.Close()
+					file.Close()
+					return "", fmt.Errorf("重置不支持续传的下载失败：%w", err)
+				}
+				if _, err := file.Seek(0, io.SeekStart); err != nil {
+					resp.Body.Close()
+					file.Close()
+					return "", fmt.Errorf("重置下载位置失败：%w", err)
+				}
+				offset = 0
+			}
+			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+				lastErr = fmt.Errorf("发布站点返回 HTTP %d", resp.StatusCode)
+				resp.Body.Close()
+				file.Close()
+			} else if resp.StatusCode == http.StatusPartialContent && !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", offset)) {
+				lastErr = fmt.Errorf("续传响应位置不匹配")
+				resp.Body.Close()
+				file.Close()
+			} else {
+				writer := progressWriter{file: file, done: offset, total: expectedSize, report: progress}
+				_, copyErr := io.Copy(&writer, resp.Body)
+				resp.Body.Close()
+				closeErr := file.Close()
+				if copyErr != nil {
+					lastErr = copyErr
+				} else if closeErr != nil {
+					return "", fmt.Errorf("写入安装包失败：%w", closeErr)
+				} else if writer.done != expectedSize {
+					lastErr = fmt.Errorf("连接提前结束：收到 %d/%d 字节", writer.done, expectedSize)
+				} else {
+					actualSHA, err := fileSHA256(tmpPath)
+					if err != nil {
+						return "", fmt.Errorf("计算安装包 SHA256 失败：%w", err)
+					}
+					if actualSHA != expectedSHA {
+						return "", fmt.Errorf("安装包 SHA256 不匹配，文件未替换")
+					}
+					keep = true
+					return tmpPath, nil
+				}
+			}
+		}
+		if attempt+1 < maxAttempts {
+			time.Sleep(time.Duration(1<<min(attempt, 4)) * 250 * time.Millisecond)
+		}
+	}
+	return "", fmt.Errorf("连续 %d 次下载未完成，最后原因：%w", maxAttempts, lastErr)
+}
+
+type progressWriter struct {
+	file   *os.File
+	done   int64
+	total  int64
+	report func(done, total int64)
+}
+
+func (w *progressWriter) Write(p []byte) (int, error) {
+	n, err := w.file.Write(p)
+	w.done += int64(n)
+	if w.report != nil {
+		w.report(w.done, w.total)
+	}
+	if w.done > w.total {
+		return n, fmt.Errorf("下载大小超过发布记录：收到超过 %d 字节", w.total)
+	}
+	return n, err
 }
