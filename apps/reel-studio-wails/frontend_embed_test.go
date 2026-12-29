@@ -31,6 +31,7 @@ func TestFrontendDistIsInSync(t *testing.T) {
 		"import-episode-dialog",
 		"btn-open-feedback", "feedback-dialog",
 		"btn-check-update", "update-dialog",
+		"btn-drive-settings", "drive-dialog",
 	} {
 		if !strings.Contains(htmlText, k) {
 			t.Errorf("前端产物缺 %q：改了 src 没跑 frontend/build.sh", k)

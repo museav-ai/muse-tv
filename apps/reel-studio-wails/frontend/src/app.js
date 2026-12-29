@@ -271,6 +271,25 @@
     })
 
     $('btn-ai-settings').addEventListener('click', openAISettings)
+    $('btn-drive-settings').addEventListener('click', openDriveSettings)
+    $('drive-close').addEventListener('click', function () {
+      $('drive-client-secret').value = ''
+      $('drive-dialog').close()
+    })
+    $('drive-dialog').addEventListener('close', function () {
+      $('drive-client-secret').value = ''
+    })
+    $('drive-config-form').addEventListener('submit', saveDriveConfig)
+    $('drive-btn-login').addEventListener('click', beginDriveLogin)
+    $('drive-btn-logout').addEventListener('click', logoutDrive)
+    $('drive-btn-backup').addEventListener('click', startDriveBackup)
+    $('drive-btn-stop').addEventListener('click', stopDriveBackup)
+    $('drive-btn-sync').addEventListener('click', syncDriveProgress)
+    if (window.runtime && window.runtime.EventsOn) {
+      window.runtime.EventsOn('drive:progress', function (status) {
+        paintDriveStatus(status)
+      })
+    }
     $('btn-scene-template').addEventListener('click', function () { openTemplateDialog('scene') })
     $('setup-skip').addEventListener('click', function () { showSetup(false) })
     $('setup-new-project').addEventListener('click', function () {
@@ -422,6 +441,153 @@
       $('ai-key').value = ''
       $('ai-key-status').textContent = '已移除已保存地址的钥匙串密钥。'
     }).catch(function (err) { $('ai-settings-status').textContent = '移除失败：' + err })
+  }
+
+  function formatDriveBytes(bytes) {
+    if (!bytes || bytes <= 0) return '0 B'
+    if (bytes < 1024) return bytes + ' B'
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
+  }
+
+  function drivePhaseLabel(phase) {
+    switch (phase) {
+      case 'scanning': return '正在扫描本地视频与封面…'
+      case 'uploading': return '正在断点续传…'
+      case 'syncing': return '正在同步项目进度…'
+      case 'done': return '最近一次备份已完成'
+      case 'stopped': return '备份已停止'
+      case 'error': return '备份出错'
+      default: return '等待操作'
+    }
+  }
+
+  function paintDriveStatus(st) {
+    if (!st) return
+    var badge = $('drive-auth-badge')
+    if (badge) {
+      if (st.authorized) {
+        badge.textContent = '已授权'
+      } else if (st.loginPending) {
+        badge.textContent = '等待浏览器授权…'
+      } else {
+        badge.textContent = '未授权'
+      }
+    }
+    var secretHint = $('drive-secret-hint')
+    if (secretHint) {
+      secretHint.textContent = st.hasClientSecret
+        ? '钥匙串中已有 Client Secret；留空保持不变。'
+        : '密钥保存在系统钥匙串，不写入配置文件或日志。'
+    }
+    $('drive-btn-login').classList.toggle('hidden', !!st.authorized)
+    $('drive-btn-logout').classList.toggle('hidden', !st.authorized)
+    $('drive-btn-backup').disabled = !st.authorized || !!st.running
+    $('drive-btn-sync').disabled = !st.authorized || !!st.running
+    $('drive-btn-stop').classList.toggle('hidden', !st.running)
+
+    $('drive-phase-text').textContent = drivePhaseLabel(st.phase)
+    var counts = []
+    if (st.totalFiles > 0) {
+      counts.push('已传 ' + st.uploadedFiles + '/' + st.totalFiles)
+      if (st.skippedFiles > 0) counts.push('去重跳过 ' + st.skippedFiles)
+      if (st.failedFiles > 0) counts.push('失败 ' + st.failedFiles)
+    }
+    if (st.bytesTotal > 0) {
+      counts.push(formatDriveBytes(st.bytesUploaded) + ' / ' + formatDriveBytes(st.bytesTotal))
+    }
+    $('drive-count-text').textContent = counts.join(' · ')
+    var pct = st.bytesTotal > 0 ? Math.min(100, Math.round((st.bytesUploaded * 100) / st.bytesTotal)) : (st.phase === 'done' ? 100 : 0)
+    $('drive-progress-bar').style.width = pct + '%'
+    $('drive-current-file').textContent = st.currentFile ? ('当前文件：' + st.currentFile) : ''
+
+    var ts = []
+    if (st.lastBackupAt) ts.push('上次备份：' + st.lastBackupAt.replace('T', ' ').slice(0, 19))
+    if (st.lastSyncAt) ts.push('上次同步：' + st.lastSyncAt.replace('T', ' ').slice(0, 19))
+    $('drive-timestamps').textContent = ts.join(' · ')
+    if (st.lastError) {
+      $('drive-status-msg').textContent = st.lastError
+    }
+  }
+
+  function openDriveSettings() {
+    $('drive-status-msg').textContent = '读取状态中…'
+    $('drive-dialog').showModal()
+    app().DriveStatus().then(function (st) {
+      $('drive-client-id').value = st.clientId || ''
+      $('drive-client-secret').value = ''
+      $('drive-folder-name').value = st.folderName || 'MuseTV'
+      $('drive-status-msg').textContent = ''
+      paintDriveStatus(st)
+    }).catch(function (err) {
+      $('drive-status-msg').textContent = '读取失败：' + err
+    })
+  }
+
+  function saveDriveConfig(event) {
+    event.preventDefault()
+    $('drive-status-msg').textContent = '保存配置中…'
+    app().DriveConfigure({
+      clientId: $('drive-client-id').value.trim(),
+      clientSecret: $('drive-client-secret').value,
+      folderName: $('drive-folder-name').value.trim() || 'MuseTV',
+    }).then(function (st) {
+      $('drive-client-secret').value = ''
+      $('drive-status-msg').textContent = '配置已保存。'
+      paintDriveStatus(st)
+    }).catch(function (err) {
+      $('drive-status-msg').textContent = '保存失败：' + err
+    })
+  }
+
+  function beginDriveLogin() {
+    $('drive-status-msg').textContent = '正在打开 Google 授权页…'
+    app().DriveBeginLogin().then(function (res) {
+      $('drive-status-msg').textContent = (res && res.status) || '请在浏览器中完成授权。'
+      return app().DriveStatus()
+    }).then(paintDriveStatus).catch(function (err) {
+      $('drive-status-msg').textContent = '发起授权失败：' + err
+    })
+  }
+
+  function logoutDrive() {
+    app().DriveLogout().then(function (st) {
+      $('drive-status-msg').textContent = '已退出 Google Drive 授权。'
+      paintDriveStatus(st)
+    }).catch(function (err) {
+      $('drive-status-msg').textContent = '退出失败：' + err
+    })
+  }
+
+  function startDriveBackup() {
+    $('drive-status-msg').textContent = '开始云备份…'
+    app().DriveStartBackup().then(function (st) {
+      $('drive-status-msg').textContent = ''
+      paintDriveStatus(st)
+    }).catch(function (err) {
+      $('drive-status-msg').textContent = '启动备份失败：' + err
+    })
+  }
+
+  function stopDriveBackup() {
+    app().DriveStopBackup().then(function (st) {
+      $('drive-status-msg').textContent = '已请求停止备份。'
+      paintDriveStatus(st)
+    }).catch(function (err) {
+      $('drive-status-msg').textContent = '停止失败：' + err
+    })
+  }
+
+  function syncDriveProgress() {
+    $('drive-status-msg').textContent = '同步进度中…'
+    app().DriveSyncProgress().then(function (res) {
+      $('drive-status-msg').textContent =
+        '已同步 ' + res.projectCount + ' 个项目、' + res.episodeCount + ' 集、' + res.manifestCount + ' 条媒体清单' +
+        (res.updatedEpisodes > 0 ? '（更新本地 ' + res.updatedEpisodes + ' 集）' : '')
+      return app().DriveStatus()
+    }).then(paintDriveStatus).catch(function (err) {
+      $('drive-status-msg').textContent = '同步失败：' + err
+    })
   }
 
   function planFromForm() {

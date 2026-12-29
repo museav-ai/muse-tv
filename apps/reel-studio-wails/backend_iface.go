@@ -84,3 +84,17 @@ type QuotaProfile struct {
 	Quota string `json:"quota,omitempty"`
 	Note  string `json:"note,omitempty"`
 }
+
+// DriveSyncBackend 定义 Google Drive 云备份与进度同步的绑定契约。
+type DriveSyncBackend interface {
+	DriveStatus() DriveStatus
+	DriveConfigure(input DriveConfigureInput) (DriveStatus, error)
+	DriveBeginLogin() (DriveLoginResult, error)
+	DriveLogout() (DriveStatus, error)
+	DriveStartBackup() (DriveStatus, error)
+	DriveStopBackup() DriveStatus
+	DriveSyncProgress() (DriveSyncResult, error)
+}
+
+var _ DriveSyncBackend = (*Engine)(nil)
+var _ DriveSyncBackend = (*App)(nil)

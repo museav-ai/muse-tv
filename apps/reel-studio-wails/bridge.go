@@ -32,6 +32,11 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.engine.Start()
+	a.engine.driveService().setEmitter(func(st DriveStatus) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "drive:progress", st)
+		}
+	})
 	// 规整存量素材名：早期导入带 .png 后缀，会干扰分类判断
 	if a.engine.store != nil {
 		if n, err := a.engine.store.NormalizeAssetNames(); err == nil && n > 0 {
@@ -229,6 +234,41 @@ func (a *App) GetAIProviderStatus() AIProviderStatus {
 // SetAIProvider 切换 AI 提供方：museav 或 direct。
 func (a *App) SetAIProvider(provider string) (AIProviderStatus, error) {
 	return a.engine.SetAIProvider(provider)
+}
+
+// DriveStatus 返回 Google Drive 备份与同步状态。
+func (a *App) DriveStatus() DriveStatus {
+	return a.engine.DriveStatus()
+}
+
+// DriveConfigure 保存 Google Drive OAuth 配置（Client Secret 进系统钥匙串）。
+func (a *App) DriveConfigure(input DriveConfigureInput) (DriveStatus, error) {
+	return a.engine.DriveConfigure(input)
+}
+
+// DriveBeginLogin 发起 Google Drive Desktop OAuth 2.0 PKCE 授权。
+func (a *App) DriveBeginLogin() (DriveLoginResult, error) {
+	return a.engine.DriveBeginLogin()
+}
+
+// DriveLogout 退出 Google Drive 授权。
+func (a *App) DriveLogout() (DriveStatus, error) {
+	return a.engine.DriveLogout()
+}
+
+// DriveStartBackup 开始备份视频与封面到 Google Drive。
+func (a *App) DriveStartBackup() (DriveStatus, error) {
+	return a.engine.DriveStartBackup()
+}
+
+// DriveStopBackup 停止正在进行的 Google Drive 备份。
+func (a *App) DriveStopBackup() DriveStatus {
+	return a.engine.DriveStopBackup()
+}
+
+// DriveSyncProgress 同步云端项目/剧集进度元数据。
+func (a *App) DriveSyncProgress() (DriveSyncResult, error) {
+	return a.engine.DriveSyncProgress()
 }
 
 // ListAssetTemplates 列内置素材模板（kind: person / scene，空 = 全部）。

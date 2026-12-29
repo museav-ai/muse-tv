@@ -22,6 +22,7 @@ type Engine struct {
 	cancel    context.CancelFunc
 	aiSecrets secretStore
 	aiClient  *http.Client
+	drive     *DriveBackupService
 
 	// voxcraft：本机离线语音引擎的服务句柄（可能复用已有的）。
 	voxcraft *VoxcraftServer
@@ -79,10 +80,14 @@ func (e *Engine) Start() {
 // Stop 退出钩子：停掉 worker。
 func (e *Engine) Stop() {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.cancel != nil {
 		e.cancel()
 		e.cancel = nil
+	}
+	drive := e.drive
+	e.mu.Unlock()
+	if drive != nil {
+		drive.StopBackup()
 	}
 }
 
@@ -402,3 +407,51 @@ func (e *Engine) RenderFrames(req RenderRequest) ([]string, error) {
 }
 
 var errNoStore = errors.New("工作台状态还没初始化")
+
+// ──────────────────────────────────────────────────────────────
+// Google Drive 云备份与进度同步
+// ──────────────────────────────────────────────────────────────
+
+func (e *Engine) driveService() *DriveBackupService {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.drive == nil {
+		e.drive = NewDriveBackupService(e.store, nil)
+	}
+	return e.drive
+}
+
+// DriveStatus 返回 Google Drive 配置、授权、备份进度与同步状态。
+func (e *Engine) DriveStatus() DriveStatus {
+	return e.driveService().Status()
+}
+
+// DriveConfigure 保存 Google OAuth Client ID、可选 Client Secret（进钥匙串）与目标目录。
+func (e *Engine) DriveConfigure(input DriveConfigureInput) (DriveStatus, error) {
+	return e.driveService().Configure(input)
+}
+
+// DriveBeginLogin 启动本机 127.0.0.1 PKCE OAuth 回调并打开 Google 授权页。
+func (e *Engine) DriveBeginLogin() (DriveLoginResult, error) {
+	return e.driveService().BeginLogin()
+}
+
+// DriveLogout 退出 Google Drive 授权并清除本机刷新令牌。
+func (e *Engine) DriveLogout() (DriveStatus, error) {
+	return e.driveService().Logout()
+}
+
+// DriveStartBackup 启动后台非破坏性媒体备份（视频与封面去重断点续传）。
+func (e *Engine) DriveStartBackup() (DriveStatus, error) {
+	return e.driveService().StartBackup()
+}
+
+// DriveStopBackup 停止正在进行的云备份任务。
+func (e *Engine) DriveStopBackup() DriveStatus {
+	return e.driveService().StopBackup()
+}
+
+// DriveSyncProgress 同步项目与剧集进度元数据（muse-tv-sync-state.json）。
+func (e *Engine) DriveSyncProgress() (DriveSyncResult, error) {
+	return e.driveService().SyncProgress()
+}
