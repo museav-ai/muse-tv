@@ -63,7 +63,7 @@ muse·tv 是 macOS 桌面应用。一个短剧项目可以有十几集、几十�
 
 - 每个角色有自己的头像、定妆立绘、三视图、兵器与道具。在镜头描述里写 `@角色名` 会自动选中这个角色。
 - 真人照片只算「真人参考」，单独放一栏，不会被当成角色头像。角色指的是剧里出场的那个人，不是参考照里的演员。
-- 素材按命名自动分类，规则见 [素材分类 SOP](apps/reel-studio-wails/docs/asset-classification.md)。
+- 素材按命名自动分类，规则见 [素材分类 SOP](desktop/docs/asset-classification.md)。
 - 内置素材模板：角色五视图、三视图、定妆立绘、头像、兵器图、场景参考。一键批量出图，按规则命名归位（出图会产生费用）。
 - 角色、场景和参考图都在本机存了快照，连不上 MUSE AV 时照常显示。
 
@@ -131,7 +131,7 @@ muse·tv 是 macOS 桌面应用。一个短剧项目可以有十几集、几十�
 
 桌面应用使用 Wails + Go，不带 Node 运行时。离线中文语音、Chrome 渲染器和 ffmpeg 随包提供。
 
-- [桌面源码](apps/reel-studio-wails) · [构建、测试与发版](docs/desktop-release.md) · [界面设计约定](apps/reel-studio-wails/DESIGN.md)
+- [桌面源码](desktop) · [构建、测试与发版](docs/desktop-release.md) · [界面设计约定](desktop/DESIGN.md)
 - [验收清单](docs/acceptance.md)：每一项怎么验的、结果如何，以及哪些还没验
 - [命令行与引擎文档](docs/cli.md)
 

@@ -9,7 +9,7 @@ tag=$1
 package=$2
 notes=$3
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
-version=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["info"]["productVersion"])' "$repo_root/apps/reel-studio-wails/wails.json")
+version=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["info"]["productVersion"])' "$repo_root/desktop/wails.json")
 [[ "$tag" == "app-v$version" ]] || { printf 'Tag must be app-v%s\n' "$version" >&2; exit 2; }
 [[ -f "$notes" && -f "$package/build-info.json" ]] || { printf 'Missing release notes or build provenance.\n' >&2; exit 1; }
 archive="muse-tv-${version}-darwin-arm64.zip"

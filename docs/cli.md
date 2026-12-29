@@ -201,7 +201,7 @@ muse-tv/                           # muse·tv 仓库
 ├── templates/                     # 10 套 HTML 模板
 ├── prompts/                       # 手绘风格配方库
 ├── studio/                        # 本地可视化工作台(网页版)
-├── apps/reel-studio-wails/        # 桌面应用(Wails + Go)
+├── desktop/        # 桌面应用(Wails + Go)
 ├── docs/                          # 设计取舍、合成笔记
 └── examples/                      # 完整可复现 demo 素材
 ```
@@ -244,7 +244,7 @@ vlm ask frame01.png --q "这帧符合脚本第3句吗"   # 脚本对齐检查
 ## 桌面应用开发
 
 ```bash
-cd apps/reel-studio-wails
+cd desktop
 wails dev             # 开发（前端热重载）
 go test ./...         # 不开窗口测交互
 bash scripts/package.sh <输出目录> <资源目录>   # 打包成 .app

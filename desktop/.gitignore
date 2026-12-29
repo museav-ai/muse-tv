@@ -9,8 +9,8 @@
 /frontend/wailsjs/
 
 # go build 落在本目录的二进制。
-/reel-studio-wails
-/reel-studio-wails.exe
+/desktop
+/desktop.exe
 
 # 根 .gitignore 里的 dist/ 会把引导页也排除掉，这里把它放回来。
 !/frontend/dist/

@@ -26,7 +26,7 @@
 | OpenAI 兼容服务配置、钥匙串密钥、只读连接检查、AI JSON 分镜 | 已用模拟服务验收；各真实模型及图片/视频生成供应商尚未在新版桌面逐一联调 |
 | 生成历史、提示词、请求/实际模型、步骤时间、错误 | 尚无统一每次制作快照、逐镜产物复用、质量检查和发布复盘闭环 |
 
-证据来源：[当前 README](../README.md)、[桌面发版说明](desktop-release.md)、`apps/reel-studio-wails/` 实现；具体发布与测试结果以 GitHub Release 和对应运行记录为准。
+证据来源：[当前 README](../README.md)、[桌面发版说明](desktop-release.md)、`desktop/` 实现；具体发布与测试结果以 GitHub Release 和对应运行记录为准。
 
 ## 3. 优先级与版本切分
 

@@ -6,13 +6,13 @@
 
 ```bash
 # 代码侧：格式、静态检查、全部单测、前端产物同步
-cd apps/reel-studio-wails && go test -count=1 ./...
+cd desktop && go test -count=1 ./...
 
 # 界面侧：需要先起 wails dev（端口 34117）
-bash apps/reel-studio-wails/scripts/run-ui-regression.sh 34117
+bash desktop/scripts/run-ui-regression.sh 34117
 
 # 发布侧：代码 + 包一起查
-bash apps/reel-studio-wails/scripts/preflight.sh <包目录>
+bash desktop/scripts/preflight.sh <包目录>
 ```
 
 ## 已验（真实数据）
@@ -73,7 +73,7 @@ bash apps/reel-studio-wails/scripts/preflight.sh <包目录>
   配套脚本，解锁后可以再确认一次：
 
   ```bash
-  bash apps/reel-studio-wails/scripts/check-native-window.sh <muse-tv.app 路径>
+  bash desktop/scripts/check-native-window.sh <muse-tv.app 路径>
   ```
 
   **2026-11-19 上午屏幕短暂解锁（约 10:48–10:55）期间的补充证据**：

@@ -55,8 +55,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: apps/reel-studio-wails/go.mod
-          cache-dependency-path: apps/reel-studio-wails/go.sum
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
       - uses: pnpm/action-setup@v4
@@ -66,10 +66,10 @@ jobs:
       # vite 根本装不上 —— build.sh 的 pnpm exec vite build 直接失败，
       # macOS 上的 Go 测试从来没跑到过。
       - name: Install frontend dependencies
-        working-directory: apps/reel-studio-wails/frontend
+        working-directory: desktop/frontend
         run: pnpm install --ignore-workspace --frozen-lockfile
       - name: Compile frontend (build time only)
-        working-directory: apps/reel-studio-wails/frontend
+        working-directory: desktop/frontend
         run: |
           node --check src/app.js
           node --check src/select.js
@@ -78,7 +78,7 @@ jobs:
       - name: Install media test dependencies
         run: brew install ffmpeg
       - name: Go engine and media regression tests
-        working-directory: apps/reel-studio-wails
+        working-directory: desktop
         run: |
           go vet ./...
           go test -race -count=1 ./...
@@ -90,14 +90,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: apps/reel-studio-wails/go.mod
-          cache-dependency-path: apps/reel-studio-wails/go.sum
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
       # 造测试素材要真 ffmpeg（成片用例走它）。不装的话用例会在
       # 造素材时就红，看起来像业务坏了，其实是没装依赖。
       - name: 安装视频测试依赖
         run: choco install ffmpeg -y --no-progress
       - name: Go engine build and tests (Windows)
-        working-directory: apps/reel-studio-wails
+        working-directory: desktop
         run: |
           go build ./...
           go test ./...

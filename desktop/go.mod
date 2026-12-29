@@ -1,4 +1,4 @@
-module github.com/webkubor/reel-kit/apps/reel-studio-wails
+module github.com/museav-ai/muse-tv/desktop
 
 go 1.27.2
 

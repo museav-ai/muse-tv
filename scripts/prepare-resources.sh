@@ -11,13 +11,13 @@
 #   bash scripts/prepare-resources.sh darwin-amd64
 #   bash scripts/prepare-resources.sh windows-amd64
 #
-# 产物落在 apps/reel-studio-wails/resources/<platform>/，由 Wails 打包打进 App 包。
+# 产物落在 desktop/resources/<platform>/，由 Wails 打包打进 App 包。
 
 set -euo pipefail
 
 PLATFORM="${1:-}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RES="$ROOT/apps/reel-studio-wails/resources"
+RES="$ROOT/desktop/resources"
 CACHE="$ROOT/.cache/deps"
 
 NODE_VERSION="22.14.0"
@@ -186,7 +186,7 @@ fi
 #   lib/   macOS 的动态库（运行时用 DYLD_LIBRARY_PATH 指过去）
 #   model/ 中文模型
 #
-# 桌面引擎按包内布局找它：<resources>/sherpa（见 apps/reel-studio-wails/resources.go）。
+# 桌面引擎按包内布局找它：<resources>/sherpa（见 desktop/resources.go）。
 sherpa_dir="$CACHE/sherpa-$PLATFORM"
 if [ ! -d "$sherpa_dir/model" ]; then
   rm -rf "$sherpa_dir"; mkdir -p "$sherpa_dir"

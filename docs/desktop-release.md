@@ -1,6 +1,6 @@
 # 桌面版发版（muse-tv）
 
-当前桌面产品为 `apps/reel-studio-wails`：Wails 原生窗口、Go 业务引擎、绑定调用，无 Node 运行时或本地 HTTP 业务服务。1.6.0 接替 1.5.1；MVP 是功能范围，不回退应用版本号。
+当前桌面产品为 `desktop`：Wails 原生窗口、Go 业务引擎、绑定调用，无 Node 运行时或本地 HTTP 业务服务。1.6.0 接替 1.5.1；MVP 是功能范围，不回退应用版本号。
 
 ## 支持范围
 
@@ -13,7 +13,7 @@
 依赖：Go（版本见 go.mod）、Wails v2 CLI、开发期 Node/npm（仅编译 Tailwind）、已有离线资源、GitHub CLI。
 
 ```bash
-cd apps/reel-studio-wails
+cd desktop
 go vet ./...
 go test -race -count=1 ./...
 # 使用实际资源中的 ffmpeg 和 sherpa 跑出片；真实模型测试不得当作云 TTS 测试。

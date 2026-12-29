@@ -10,7 +10,7 @@ dist/
 .claude/
 
 # 打包产物
-apps/reel-studio-wails/resources/
+desktop/resources/
 dist/pkg-*/
 
 # 内置语音引擎运行环境

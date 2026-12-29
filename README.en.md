@@ -63,7 +63,7 @@ You pick the type when creating a project, and it cannot be changed later. Each 
 
 - Each character has its own avatar, costume art, turnarounds, and weapons & props. Typing `@CharacterName` in a shot description selects that character.
 - Real-person photos are kept as "real-person reference" in a separate section and never used as a character avatar. A character is the person who appears in the drama, not the actor in a reference photo.
-- Assets are classified by name. See the [asset classification SOP](apps/reel-studio-wails/docs/asset-classification.md) (Chinese).
+- Assets are classified by name. See the [asset classification SOP](desktop/docs/asset-classification.md) (Chinese).
 - Built-in asset templates: five-view and three-view turnarounds, costume art, avatar, weapon, scene reference. Generate a batch in one click; results are named and filed by the rules. Generation costs money.
 - Characters, scenes and reference images are snapshotted locally and still show up when MUSE AV is unreachable.
 
@@ -116,7 +116,7 @@ If something fails, check the error under "Production steps" first. When reporti
 
 The desktop app is Wails + Go with no Node runtime. Offline Chinese TTS, a Chrome renderer and ffmpeg ship inside the package.
 
-- [Desktop source](apps/reel-studio-wails) · [Build, test and release](docs/desktop-release.md) · [UI design notes](apps/reel-studio-wails/DESIGN.md)
+- [Desktop source](desktop) · [Build, test and release](docs/desktop-release.md) · [UI design notes](desktop/DESIGN.md)
 - [Acceptance checklist](docs/acceptance.md): how each item was verified, the result, and what is not verified yet (Chinese)
 - [CLI and engine docs](docs/cli.md)
 
