@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -36,6 +37,9 @@ func TestDesktopReleaseVersion(t *testing.T) {
 }
 
 func TestApplyUpdateArchiveReplacesAndRestartsTemporaryApp(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("desktop archive replacement uses macOS ditto and only runs on macOS")
+	}
 	root := t.TempDir()
 	app := filepath.Join(root, "muse-tv.app")
 	oldExecutable := filepath.Join(app, "Contents", "MacOS", "muse-tv")
@@ -150,8 +154,15 @@ func TestCheckUpdateReportsAssetSizeAndDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info["asset_size"] != int64(303000000) || info["asset_digest"] != "sha256:"+strings.Repeat("a", 64) || info["update_available"] != true {
+	if info["update_available"] != true {
 		t.Fatalf("unexpected update metadata: %#v", info)
+	}
+	if runtime.GOOS == "darwin" {
+		if info["asset_size"] != int64(303000000) || info["asset_digest"] != "sha256:"+strings.Repeat("a", 64) {
+			t.Fatalf("unexpected macOS update metadata: %#v", info)
+		}
+	} else if info["asset_url"] != "" || info["asset_size"] != int64(0) || info["asset_digest"] != "" {
+		t.Fatalf("non-macOS platform unexpectedly selected a macOS asset: %#v", info)
 	}
 }
 
