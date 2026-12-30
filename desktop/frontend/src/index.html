@@ -48,6 +48,7 @@
           <div class="mt-3 flex items-center gap-2">
             <button id="btn-check-update" type="button" class="btn btn-ghost btn-sm flex-1">检查更新</button>
             <button id="btn-open-feedback" type="button" class="btn btn-ghost btn-sm flex-1">问题反馈</button>
+            <button id="btn-open-settings" type="button" class="btn btn-ghost btn-sm flex-1">设置</button>
           </div>
         </div>
       </aside>
@@ -843,7 +844,7 @@
     <dialog id="feedback-dialog" class="w-[460px] max-w-[92vw] rounded-lg border border-line bg-surface p-5 shadow-pop" aria-labelledby="feedback-title">
       <form id="feedback-form">
         <h2 id="feedback-title" class="text-base font-semibold">问题反馈与建议</h2>
-        <p class="help">反馈将直接进入 CS 收件箱并附带当前版本号。</p>
+        <p class="help">提交后我们会收到反馈，应用版本会自动附上。</p>
         <label class="label mt-4" for="fb-kind">类型</label>
         <select id="fb-kind" class="input input-md">
           <option value="bug">故障缺陷 (Bug)</option>
@@ -860,6 +861,16 @@
           <button id="fb-submit" type="submit" class="btn btn-primary btn-sm">提交反馈</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="settings-dialog" class="w-[420px] max-w-[92vw] rounded-lg border border-line bg-surface p-5 shadow-pop" aria-labelledby="settings-title">
+      <h2 id="settings-title" class="text-base font-semibold">设置</h2>
+      <label class="mt-4 flex items-start gap-2 text-sm" for="telemetry-enabled">
+        <input id="telemetry-enabled" type="checkbox" class="mt-1" />
+        <span><span class="font-medium">匿名使用统计</span><span class="mt-1 block text-2xs leading-relaxed text-ink-lo">只统计功能使用次数，不含你的内容。关闭后立即停止发送。</span></span>
+      </label>
+      <p id="telemetry-settings-status" class="help mt-2" role="status" aria-live="polite"></p>
+      <div class="mt-4 flex justify-end"><button id="settings-close" class="btn btn-ghost btn-sm" type="button">关闭</button></div>
     </dialog>
 
     <dialog id="update-dialog" class="w-[460px] max-w-[92vw] rounded-lg border border-line bg-surface p-5 shadow-pop" aria-labelledby="update-title">

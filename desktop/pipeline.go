@@ -13,8 +13,10 @@ import (
 // 图文短片、知识口播、项目推荐走同一条流水线，差别只在版式（product_look.go）。
 
 // runPipeline 队列的执行体。
-func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text string, upstream map[string]any), report func(Step)) (string, error) {
+func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text string, upstream map[string]any), report func(Step)) (assetID string, runErr error) {
 	kind, _ := job.Input["kind"].(string)
+	feature := featureForJobKind(kind)
+	defer func() { e.reportFeature(feature, runErr) }()
 	switch kind {
 	case "storyboard":
 		return e.generateStoryboard(ctx, job, progress, report)
@@ -132,6 +134,21 @@ func (e *Engine) runPipeline(ctx context.Context, job *Job, progress func(text s
 		return "", fmt.Errorf("任务缺少类型")
 	default:
 		return "", fmt.Errorf("这个版本还不支持「%s」这类出片任务", kind)
+	}
+}
+
+func featureForJobKind(kind string) string {
+	switch kind {
+	case "storyboard":
+		return featureStoryboard
+	case "line-images", "text-shot":
+		return featureImageGenerate
+	case "character-video", "product-shot", "line-shots":
+		return featureShotGenerate
+	case "product", "talk", "recommendation", "product-film", "episode":
+		return featureVideoCompose
+	default:
+		return ""
 	}
 }
 

@@ -26,7 +26,7 @@ const updateDownloadAttempts = 6
 
 var museTVRepoAPI = "https://api.github.com/repos/museav-ai/muse-tv/releases/latest"
 
-const museTVFeedback = "https://api.webkubor.online/v1/feedback/submit"
+var museTVFeedback = "https://api.webkubor.online/v1/feedback/submit"
 
 //go:embed wails.json
 var desktopConfig []byte
@@ -53,6 +53,9 @@ func (a *App) buildFeedbackPayload(kind, title, body, contact string) map[string
 		"body":        strings.TrimSpace(body),
 		"page_url":    "wails://muse-tv.desktop",
 	}
+	if os.Getenv("CS_TELEMETRY_PROBE") == "1" {
+		payload["is_probe"] = true
+	}
 	if c := strings.TrimSpace(contact); c != "" {
 		payload["contact"] = c
 	}
@@ -74,13 +77,13 @@ func (a *App) SubmitFeedback(kind, title, body, contact string) (map[string]any,
 	cli := &http.Client{Timeout: 12 * time.Second}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("提交反馈失败: %w", err)
+		return nil, fmt.Errorf("网络连接失败，请检查网络后重试")
 	}
 	defer resp.Body.Close()
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return out, fmt.Errorf("反馈服务返回 HTTP %d", resp.StatusCode)
+		return out, fmt.Errorf("反馈提交未成功（HTTP %d）", resp.StatusCode)
 	}
 	return out, nil
 }

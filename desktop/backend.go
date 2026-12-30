@@ -20,6 +20,7 @@ type Engine struct {
 	store     *StudioStore
 	queue     *JobQueue
 	cancel    context.CancelFunc
+	telemetry func(feature string, result error)
 	aiSecrets secretStore
 	aiClient  *http.Client
 	drive     *DriveBackupService
@@ -223,6 +224,22 @@ func (e *Engine) SetJobHandler(handler JobHandler) {
 		return
 	}
 	e.queue.SetHandler(handler)
+}
+
+// SetTelemetryHandler lets the desktop shell observe completed core jobs.
+func (e *Engine) SetTelemetryHandler(handler func(feature string, result error)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.telemetry = handler
+}
+
+func (e *Engine) reportFeature(feature string, result error) {
+	e.mu.Lock()
+	handler := e.telemetry
+	e.mu.Unlock()
+	if handler != nil && feature != "" {
+		handler(feature, result)
+	}
 }
 
 // ListJobs 列出任务（新→旧），界面轮询用。

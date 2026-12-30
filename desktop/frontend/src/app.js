@@ -3530,23 +3530,67 @@
         if (submit.disabled) return
         submit.disabled = true
         if (fbStatus) fbStatus.textContent = '正在提交…'
-        var traceId = 'MT-' + Math.random().toString(36).slice(2, 8).toUpperCase()
-        var envNote = 'Trace ID: ' + traceId + '\n系统: ' + (navigator.platform || 'unknown') + ' / ' + (navigator.language || '') + '\n窗口: ' + window.innerWidth + 'x' + window.innerHeight
         var rawTitle = document.getElementById('fb-title').value
         var rawBody = document.getElementById('fb-body').value
         api.SubmitFeedback(
           document.getElementById('fb-kind').value,
-          '[' + traceId + '] ' + rawTitle,
-          (rawBody || rawTitle) + '\n\n--- 环境诊断 ---\n' + envNote,
+          rawTitle,
+          rawBody,
           ''
         ).then(function (res) {
           var seq = res && res.item && res.item.seq
-          if (fbStatus) fbStatus.textContent = seq ? ('已提交（' + traceId + ' · 单号 #' + seq + '）') : ('已提交（' + traceId + '），感谢反馈！')
-          fbForm.reset()
+          if (seq) {
+            if (fbStatus) fbStatus.textContent = '提交成功，单号 #' + seq
+            fbForm.reset()
+          } else if (fbStatus) {
+            fbStatus.textContent = '服务已收到，但没有返回单号；内容先留在这里。'
+          }
         }).catch(function (err) {
-          if (fbStatus) fbStatus.textContent = '提交失败：' + String(err)
+          if (fbStatus) fbStatus.textContent = '没提交成功：' + String(err).replace(/^Error:\s*/, '') + '；你写的内容还在。'
         }).finally(function () { submit.disabled = false })
       })
+    }
+
+    var settingsButton = document.getElementById('btn-open-settings')
+    var settingsDialog = document.getElementById('settings-dialog')
+    var telemetryCheckbox = document.getElementById('telemetry-enabled')
+    var telemetryStatus = document.getElementById('telemetry-settings-status')
+    var settingsClose = document.getElementById('settings-close')
+    if (settingsButton && settingsDialog && telemetryCheckbox) {
+      settingsButton.addEventListener('click', function () {
+        var api = window.go && window.go.main && window.go.main.App
+        if (telemetryStatus) telemetryStatus.textContent = '正在读取设置…'
+        settingsDialog.showModal()
+        if (!api || !api.GetTelemetryEnabled) {
+          telemetryCheckbox.checked = false
+          if (telemetryStatus) telemetryStatus.textContent = '仅桌面端支持保存此设置。'
+          return
+        }
+        api.GetTelemetryEnabled().then(function (enabled) {
+          telemetryCheckbox.checked = !!enabled
+          if (telemetryStatus) telemetryStatus.textContent = ''
+        }).catch(function () {
+          telemetryCheckbox.checked = false
+          if (telemetryStatus) telemetryStatus.textContent = '读取失败，匿名统计不会发送。'
+        })
+      })
+      telemetryCheckbox.addEventListener('change', function () {
+        var api = window.go && window.go.main && window.go.main.App
+        if (!api || !api.SetTelemetryEnabled) return
+        var requested = telemetryCheckbox.checked
+        telemetryCheckbox.disabled = true
+        if (telemetryStatus) telemetryStatus.textContent = '正在保存…'
+        api.SetTelemetryEnabled(requested).then(function () {
+          return api.GetTelemetryEnabled()
+        }).then(function (enabled) {
+          telemetryCheckbox.checked = !!enabled
+          if (telemetryStatus) telemetryStatus.textContent = enabled ? '匿名统计已开启。' : (requested ? '系统隐私设置已关闭匿名统计。' : '匿名统计已关闭。')
+        }).catch(function () {
+          telemetryCheckbox.checked = !requested
+          if (telemetryStatus) telemetryStatus.textContent = '保存失败，设置没有改变。'
+        }).finally(function () { telemetryCheckbox.disabled = false })
+      })
+      if (settingsClose) settingsClose.addEventListener('click', function () { settingsDialog.close() })
     }
 
     var upBtn = document.getElementById('btn-check-update')

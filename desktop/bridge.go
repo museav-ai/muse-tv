@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -19,8 +20,10 @@ import (
 // 窗口打开时先显示引导页，引擎就绪后停留在引导页（Phase 6 会把这里换成
 // 真正的本地控制台 UI，不再跳转到任何工作台地址）。
 type App struct {
-	engine *Engine
-	ctx    context.Context
+	engine           *Engine
+	ctx              context.Context
+	telemetryMu      sync.Mutex
+	telemetryCancels map[uint64]context.CancelFunc
 }
 
 // NewApp 造一个桌面壳。
@@ -31,6 +34,7 @@ func NewApp() *App {
 // startup 是窗口起来时做的事：拉起任务队列 worker，其余零 HTTP 无子进程要拉起。
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.engine.SetTelemetryHandler(a.TrackFeature)
 	a.engine.Start()
 	a.engine.driveService().setEmitter(func(st DriveStatus) {
 		if a.ctx != nil {
@@ -43,6 +47,7 @@ func (a *App) startup(ctx context.Context) {
 			fmt.Printf("已规整 %d 个素材名\n", n)
 		}
 	}
+	a.emitTelemetry("app_open", nil)
 }
 
 // shutdown 是退出时做的事：停掉 worker。
@@ -120,22 +125,26 @@ func (a *App) CreateCharacter(input CharacterCreateInput) (*CharacterResult, err
 //
 // 联网且计费（中台出视频），所以调用方必须明确触发。
 func (a *App) MakeCharacterVideo(input CharacterVideoInput) (*Asset, error) {
-	return a.engine.MakeCharacterVideo(context.Background(), input, func(text string) {
+	asset, err := a.engine.MakeCharacterVideo(context.Background(), input, func(text string) {
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "character:progress", text)
 		}
 	}, nil)
+	a.TrackFeature(featureShotGenerate, err)
+	return asset, err
 }
 
 // MakeEpisode 把一条出镜素材做成一集：加旁白、混环境声，不烧字幕。
 //
 // 纯本机（本机离线配音 + ffmpeg），不计费。
 func (a *App) MakeEpisode(input EpisodeInput) (*Asset, error) {
-	return a.engine.MakeEpisode(context.Background(), input, func(text string) {
+	asset, err := a.engine.MakeEpisode(context.Background(), input, func(text string) {
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, "episode:progress", text)
 		}
 	}, nil)
+	a.TrackFeature(featureVideoCompose, err)
+	return asset, err
 }
 
 // ListEpisodes 列剧集。
@@ -165,7 +174,9 @@ func (a *App) SetShotCast(input ShotCast) (*EpisodeShot, error) {
 
 // ShootShot 按镜头选角出镜（中台 H3，占套餐额度），结果回填镜头。
 func (a *App) ShootShot(shotID string) (*EpisodeShot, error) {
-	return a.engine.ShootShot(context.Background(), shotID, a.emitter("shot:progress"), nil)
+	shot, err := a.engine.ShootShot(context.Background(), shotID, a.emitter("shot:progress"), nil)
+	a.TrackFeature(featureShotGenerate, err)
+	return shot, err
 }
 
 // FinishShot 把镜头素材做成成片（本机，不计费），结果回填镜头。
@@ -283,9 +294,11 @@ func (a *App) ListAssetTemplates(kind string) []AssetTemplate {
 
 // GenerateTemplate 按模板为角色或场景生成一组素材（联网，可能计费）。
 func (a *App) GenerateTemplate(subjectID, templateKey string) ([]string, error) {
-	return a.engine.GenerateTemplate(context.Background(), subjectID, templateKey, func(text string) {
+	names, err := a.engine.GenerateTemplate(context.Background(), subjectID, templateKey, func(text string) {
 		a.emitter("template:progress")(text)
 	})
+	a.TrackFeature(featureImageGenerate, err)
+	return names, err
 }
 
 // GetSetupState 汇总首次进入的引导信息。
@@ -392,7 +405,12 @@ func (a *App) importImages(projectID string, paths []string) ([]*Asset, error) {
 }
 
 // ExportVideo saves a project video to a location chosen in the native dialog.
-func (a *App) ExportVideo(projectID, assetID string) (string, error) {
+func (a *App) ExportVideo(projectID, assetID string) (destination string, resultErr error) {
+	defer func() {
+		if resultErr != nil {
+			a.TrackFeature(featureVideoExport, resultErr)
+		}
+	}()
 	if a.ctx == nil || a.engine.store == nil {
 		return "", errNoStore
 	}
@@ -409,7 +427,7 @@ func (a *App) ExportVideo(projectID, assetID string) (string, error) {
 	if err := a.nativeDialogReady(); err != nil {
 		return "", err
 	}
-	destination, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	destination, err = runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
 		Title: "导出成片", DefaultFilename: "muse-tv.mp4",
 		Filters: []runtime.FileFilter{{DisplayName: "MP4 视频", Pattern: "*.mp4"}},
 	})
@@ -437,6 +455,7 @@ func (a *App) ExportVideo(projectID, assetID string) (string, error) {
 	if err := os.Rename(temp.Name(), destination); err != nil {
 		return "", err
 	}
+	a.TrackFeature(featureVideoExport, nil)
 	return destination, nil
 }
 
