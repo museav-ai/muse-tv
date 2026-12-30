@@ -138,4 +138,4 @@ muse·tv 是 macOS 桌面应用。一个短剧项目可以有十几集、几十�
 
 ## License
 
-MIT
+MIT。`voice-engine/`（原 VoxFlow 声流）沿用 Apache-2.0，见 [voice-engine/LICENSE](voice-engine/LICENSE)；它的文档从 [这里](voice-engine/docs/README.md) 看起。
