@@ -19,15 +19,6 @@ func hasTestModeMarker(executable string) bool {
 	return err == nil
 }
 
-func testModeEnabled(executable string, environ []string) bool {
-	for _, item := range environ {
-		if item == "REEL_STUDIO_TEST_MODE=1" {
-			return true
-		}
-	}
-	return hasTestModeMarker(executable)
-}
-
 func resolveStartupDataDir(executable string, environ []string) (bool, string, error) {
 	var testMode, configured string
 	for _, item := range environ {

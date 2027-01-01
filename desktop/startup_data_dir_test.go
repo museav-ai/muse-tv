@@ -15,25 +15,19 @@ func TestTestModeMarkerAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "darwin" {
-		if testModeEnabled(executable, nil) {
+		if enabled, _, err := resolveStartupDataDir(executable, nil); enabled || err != nil {
 			t.Fatal("missing marker enabled test mode")
 		}
 		if err := os.WriteFile(marker, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if !testModeEnabled(executable, nil) {
-			t.Fatal("bundle marker did not enable test mode")
-		}
 		if enabled, _, err := resolveStartupDataDir(executable, nil); !enabled || err == nil {
 			t.Fatalf("marker without data dir = enabled %v, err %v", enabled, err)
 		}
 		isolated := filepath.Join(t.TempDir(), "isolated")
-		if enabled, got, err := resolveStartupDataDir(executable, []string{"REEL_STUDIO_TEST_MODE=1", "REEL_STUDIO_DATA_DIR=" + isolated}); !enabled || err != nil || got != isolated {
+		if enabled, got, err := resolveStartupDataDir(executable, []string{"REEL_STUDIO_DATA_DIR=" + isolated}); !enabled || err != nil || got != isolated {
 			t.Fatalf("marker with data dir = enabled %v, root %q, err %v", enabled, got, err)
 		}
-	}
-	if !testModeEnabled(executable, []string{"REEL_STUDIO_TEST_MODE=1"}) {
-		t.Fatal("environment entry did not enable test mode")
 	}
 	if enabled, _, err := resolveStartupDataDir(executable, []string{"REEL_STUDIO_TEST_MODE=1"}); !enabled || err == nil {
 		t.Fatalf("test mode without data dir = enabled %v, err %v", enabled, err)
