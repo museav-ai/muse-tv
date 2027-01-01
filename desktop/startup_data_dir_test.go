@@ -28,7 +28,7 @@ func TestTestModeMarkerAndIsolation(t *testing.T) {
 			t.Fatalf("marker without data dir = enabled %v, err %v", enabled, err)
 		}
 		isolated := filepath.Join(t.TempDir(), "isolated")
-		if enabled, got, err := resolveStartupDataDir(executable, []string{"REEL_STUDIO_DATA_DIR=" + isolated}); !enabled || err != nil || got != isolated {
+		if enabled, got, err := resolveStartupDataDir(executable, []string{"REEL_STUDIO_TEST_MODE=1", "REEL_STUDIO_DATA_DIR=" + isolated}); !enabled || err != nil || got != isolated {
 			t.Fatalf("marker with data dir = enabled %v, root %q, err %v", enabled, got, err)
 		}
 	}
