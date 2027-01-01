@@ -14,6 +14,7 @@ version=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["in
 [[ -f "$notes" && -f "$package/build-info.json" ]] || { printf 'Missing release notes or build provenance.\n' >&2; exit 1; }
 archive="muse-tv-${version}-darwin-arm64.zip"
 [[ -f "$package/$archive" && -f "$package/SHA256SUMS" ]] || { printf 'Missing archive or checksums.\n' >&2; exit 1; }
+bash "$repo_root/desktop/scripts/check-release-package.sh" "$package"
 (cd "$package" && shasum -a 256 -c SHA256SUMS)
 commit=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["version"]==sys.argv[2]; assert d["platform"]=="darwin-arm64"; print(d["commit"])' "$package/build-info.json" "$version")
 git -C "$repo_root" fetch origin main

@@ -53,6 +53,9 @@ func NewEngine() *Engine {
 
 func NewEngineAt(root string) *Engine {
 	e := &Engine{note: "本地工作台已就绪"}
+	if os.Getenv("REEL_STUDIO_TEST_MODE") == "1" {
+		e.aiSecrets = &memorySecrets{values: map[string]string{}}
+	}
 	store, err := NewStudioStoreRoot(root)
 	if err != nil {
 		e.note = "工作台状态初始化失败：" + err.Error()

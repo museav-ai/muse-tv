@@ -4,7 +4,7 @@
 
 ## 一键跑
 
-测试副本须用 `bash desktop/scripts/package.sh <新输出目录> <resources> --test` 打包，再用 `open -n <输出目录>/muse-tv.app` 启动，不传环境变量也会进入测试模式。启动日志 `工作台数据目录：...` 显示实际目录；默认是 `~/Library/Application Support/muse-tv-test`。发布包检查会拒绝 `Contents/Resources/muse-tv-test-mode` 标记。
+测试副本须用 `bash desktop/scripts/package.sh <新输出目录> <resources> --test` 打包，并显式给 `REEL_STUDIO_DATA_DIR`。实测用 `open -n --env HOME=<临时 HOME> --stdout <日志文件> --stderr <错误文件> <输出目录>/muse-tv.app` 启动；无测试/数据变量时应退出，错误原因写入 stderr 文件。日志 `工作台数据目录：...` 显示实际目录。发布门禁同时检查 `.app` 与 ZIP 中的 `Contents/Resources/muse-tv-test-mode` 标记。
 
 ```bash
 # 代码侧：格式、静态检查、全部单测、前端产物同步

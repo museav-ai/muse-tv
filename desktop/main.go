@@ -26,24 +26,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
 		os.Exit(1)
 	}
-	envTestMode := os.Getenv("REEL_STUDIO_TEST_MODE")
-	isTestMode := testModeEnabled(executable, os.Environ())
-	testMode := envTestMode
-	if envTestMode == "1" || (envTestMode == "" && isTestMode) {
-		testMode = "1"
-	}
-	if envTestMode != "" && envTestMode != "1" {
-		_, err := startupStudioRoot(envTestMode, os.Getenv("REEL_STUDIO_DATA_DIR"))
-		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
-		os.Exit(1)
-	}
-	root, err := startupStudioRoot(testMode, os.Getenv("REEL_STUDIO_DATA_DIR"))
-	if isTestMode && os.Getenv("REEL_STUDIO_DATA_DIR") == "" {
-		home, homeErr := os.UserHomeDir()
-		if homeErr == nil {
-			root, err = testDataRoot("", home)
-		}
-	}
+	isTestMode, root, err := resolveStartupDataDir(executable, os.Environ())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
 		os.Exit(1)

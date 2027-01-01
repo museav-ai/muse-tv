@@ -28,7 +28,7 @@ WAILS_BIN=<installed-wails-cli> bash scripts/package.sh <new-test-output-directo
 
 输出：`muse-tv.app`、版本化 ZIP、`SHA256SUMS`、`build-info.json`。最后者记录来源 commit、平台、版本与真实签名状态。目录资源不从用户配置目录读取密钥。
 
-测试副本内含 `Contents/Resources/muse-tv-test-mode`，可直接 `open -n <测试副本>/muse-tv.app` 启动。未指定 `REEL_STUDIO_DATA_DIR` 时数据写入 `~/Library/Application Support/muse-tv-test`；也可在启动时设置 `REEL_STUDIO_TEST_MODE=1 REEL_STUDIO_DATA_DIR=<隔离绝对路径>`。启动日志中的 `工作台数据目录：...` 是实际使用目录。测试模式会拒绝默认工作台及其子目录（按符号链接解析后判断），匿名统计关闭，Google Drive 配置写入该隔离目录，密钥只保存在进程内存。正式包默认不加标记，`preflight.sh` 会拒绝带标记的包。
+测试副本内含 `Contents/Resources/muse-tv-test-mode`，必须显式设置 `REEL_STUDIO_DATA_DIR=<隔离绝对路径>` 才会启动；缺少目录就退出。实测时通过 `open -n --env HOME=<临时 HOME> --stdout <日志文件> --stderr <错误文件> <测试副本>/muse-tv.app` 启动，不要传测试模式或数据目录变量来验证包内标记。启动日志中的 `工作台数据目录：...` 是实际使用目录。测试模式会拒绝默认工作台及其子目录（解析符号链接并处理 macOS 大小写不敏感），匿名统计关闭，Google Drive 配置写入该隔离目录，Google Drive 与 AI 密钥只保存在进程内存。正式包默认不加标记，`preflight.sh` 和发布脚本都会检查 `.app` 与 ZIP。
 
 在成品应用中实际验证：新建项目 → 可选导入图片 → 中文文案 → 本机离线语音 → 合成 → 视频播放 → 原生保存 → ffprobe 检查导出的尺寸/音轨/时长。另检查项目切换、失败提示、1024/1440 窗口、原图查看、历史提示词与步骤耗时、JSON/表单往返编辑。AI 设置与分镜请求使用隔离模拟服务验证保存/只读检查/成功/失败路径，不能冒充真实云模型联调。通过 `REEL_STUDIO_DATA_DIR` 指向独立绝对目录可避免验收数据写入真实项目；测试模式的 Google Drive 配置写入隔离目录、密钥只保存在进程内存，匿名统计不发送。真实窗口验证不能由 Go 测试或截图替代。
 

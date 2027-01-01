@@ -28,11 +28,33 @@ func testModeEnabled(executable string, environ []string) bool {
 	return hasTestModeMarker(executable)
 }
 
-func testDataRoot(configured, home string) (string, error) {
-	if strings.TrimSpace(configured) == "" {
-		configured = filepath.Join(home, "Library", "Application Support", "muse-tv-test")
+func resolveStartupDataDir(executable string, environ []string) (bool, string, error) {
+	var testMode, configured string
+	for _, item := range environ {
+		key, value, ok := strings.Cut(item, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "REEL_STUDIO_TEST_MODE":
+			testMode = value
+		case "REEL_STUDIO_DATA_DIR":
+			configured = value
+		}
 	}
-	return startupStudioRoot("1", configured)
+	if testMode != "" && testMode != "1" {
+		return false, "", fmt.Errorf("REEL_STUDIO_TEST_MODE 只接受 1")
+	}
+	isTestMode := testMode == "1" || hasTestModeMarker(executable)
+	if isTestMode && strings.TrimSpace(configured) == "" {
+		return true, "", fmt.Errorf("测试模式必须设置 REEL_STUDIO_DATA_DIR 为隔离数据目录")
+	}
+	mode := ""
+	if isTestMode {
+		mode = "1"
+	}
+	root, err := startupStudioRoot(mode, configured)
+	return isTestMode, root, err
 }
 
 func startupStudioRoot(testMode, configured string) (string, error) {
@@ -60,7 +82,7 @@ func startupStudioRoot(testMode, configured string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("解析默认工作台目录失败：%w", err)
 		}
-		if resolvedRoot == resolvedDefault || strings.HasPrefix(resolvedRoot, resolvedDefault+string(filepath.Separator)) {
+		if sameOrWithinPath(resolvedRoot, resolvedDefault) {
 			return "", fmt.Errorf("测试数据目录不能等于默认工作台或位于其中")
 		}
 		return root, nil
@@ -69,6 +91,31 @@ func startupStudioRoot(testMode, configured string) (string, error) {
 		return root, nil
 	}
 	return DefaultStudioRoot(), nil
+}
+
+func sameOrWithinPath(path, parent string) bool {
+	path = filepath.Clean(path)
+	parent = filepath.Clean(parent)
+	for current := path; ; current = filepath.Dir(current) {
+		if samePath(current, parent) {
+			return true
+		}
+		if filepath.Dir(current) == current {
+			return false
+		}
+	}
+}
+
+func samePath(left, right string) bool {
+	leftInfo, leftErr := os.Stat(left)
+	rightInfo, rightErr := os.Stat(right)
+	if leftErr == nil && rightErr == nil && os.SameFile(leftInfo, rightInfo) {
+		return true
+	}
+	if runtime.GOOS == "darwin" {
+		return strings.EqualFold(left, right)
+	}
+	return left == right
 }
 
 func canonicalPath(path string) (string, error) {
