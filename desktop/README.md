@@ -29,11 +29,15 @@ scripts/package.sh 打成下载即用的 .app（把运行时打进 Contents/Reso
 ## 开发
 
 ```bash
-# 起一套隔离数据的工作台，端口自己挑，不会跟人撞车。
-REEL_STUDIO_RUNTIME=../reel-studio/resources/darwin-arm64 \
-REEL_STUDIO_HOME=$(mktemp -d) \
-  go run . dev
+# Go 桌面端用 REEL_STUDIO_DATA_DIR 指定工作台；REEL_STUDIO_HOME 已不读取。
+REEL_STUDIO_TEST_MODE=1 REEL_STUDIO_DATA_DIR="$(mktemp -d)" go run .
 ```
+
+测试副本打包时给 `scripts/package.sh` 追加 `--test`。测试模式标记会写进
+`.app/Contents/Resources/muse-tv-test-mode`，因此用 `open -n <测试副本.app>`
+启动不需要环境变量；未指定目录时写入 `~/Library/Application Support/muse-tv-test`。
+启动日志会打印 `工作台数据目录：...`。测试模式不会发送匿名统计，Google Drive
+配置与密钥只留在测试目录和进程内存中。
 
 ## 打包（下载即用）
 

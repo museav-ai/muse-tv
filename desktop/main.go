@@ -9,6 +9,7 @@ import (
 	"embed"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -20,14 +21,49 @@ import (
 var assets embed.FS
 
 func main() {
-	testMode := os.Getenv("REEL_STUDIO_TEST_MODE")
-	root, err := startupStudioRoot(testMode, os.Getenv("REEL_STUDIO_DATA_DIR"))
+	executable, err := os.Executable()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
 		os.Exit(1)
 	}
+	envTestMode := os.Getenv("REEL_STUDIO_TEST_MODE")
+	isTestMode := testModeEnabled(executable, os.Environ())
+	testMode := envTestMode
+	if envTestMode == "1" || (envTestMode == "" && isTestMode) {
+		testMode = "1"
+	}
+	if envTestMode != "" && envTestMode != "1" {
+		_, err := startupStudioRoot(envTestMode, os.Getenv("REEL_STUDIO_DATA_DIR"))
+		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
+		os.Exit(1)
+	}
+	root, err := startupStudioRoot(testMode, os.Getenv("REEL_STUDIO_DATA_DIR"))
+	if isTestMode && os.Getenv("REEL_STUDIO_DATA_DIR") == "" {
+		home, homeErr := os.UserHomeDir()
+		if homeErr == nil {
+			root, err = testDataRoot("", home)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
+		os.Exit(1)
+	}
+	if isTestMode {
+		if err := os.Setenv("REEL_STUDIO_TEST_MODE", "1"); err != nil {
+			fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
+			os.Exit(1)
+		}
+		if err := os.Setenv("MUSE_TV_CONFIG_DIR", filepath.Join(root, "config")); err != nil {
+			fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
+			os.Exit(1)
+		}
+	}
 	app := NewAppAt(root)
-	if testMode == "1" && app.engine.store == nil {
+	app.testMode = isTestMode
+	if isTestMode {
+		app.testDataDir = root
+	}
+	if isTestMode && app.engine.store == nil {
 		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", app.engine.note)
 		os.Exit(1)
 	}

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Build the current Wails desktop product with offline resources, never Node.
-# Usage: bash scripts/package.sh NEW_OUTPUT_DIRECTORY RESOURCE_DIRECTORY
+# Usage: bash scripts/package.sh NEW_OUTPUT_DIRECTORY RESOURCE_DIRECTORY [--test]
 set -euo pipefail
-[[ $# == 2 ]] || { printf 'Usage: %s NEW_OUTPUT_DIRECTORY RESOURCE_DIRECTORY\n' "$0" >&2; exit 2; }
+[[ $# == 2 || ( $# == 3 && $3 == --test ) ]] || { printf 'Usage: %s NEW_OUTPUT_DIRECTORY RESOURCE_DIRECTORY [--test]\n' "$0" >&2; exit 2; }
 output=$1
 resources=$2
+test_mode=${3:-}
 [[ "$output" = /* && "$resources" = /* ]] || { printf 'Use absolute paths.\n' >&2; exit 2; }
 [[ ! -e "$output" ]] || { printf 'Output exists: %s\n' "$output" >&2; exit 1; }
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || { printf 'This package target requires Apple Silicon macOS.\n' >&2; exit 1; }
@@ -19,7 +20,7 @@ MACOSX_DEPLOYMENT_TARGET=13.0 \
   CGO_CFLAGS="${CGO_CFLAGS:-} -mmacosx-version-min=13.0" \
   CGO_LDFLAGS="${CGO_LDFLAGS:-} -mmacosx-version-min=13.0" \
   "$wails" build -platform darwin/arm64 -s
-bash package-local.sh "$output" "$resources"
+bash package-local.sh "$output" "$resources" ${test_mode:+--test}
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$output/muse-tv.app/Contents/Info.plist")
 ditto -c -k --sequesterRsrc --keepParent "$output/muse-tv.app" "$output/muse-tv-${version}-darwin-arm64.zip"
 (cd "$output" && shasum -a 256 "muse-tv-${version}-darwin-arm64.zip" > SHA256SUMS)

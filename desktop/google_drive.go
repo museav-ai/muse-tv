@@ -68,6 +68,26 @@ type driveSecretStore interface {
 	Delete(key string) error
 }
 
+type volatileDriveSecrets struct{ values map[string]string }
+
+func (m *volatileDriveSecrets) Get(key string) (string, error) {
+	value, ok := m.values[key]
+	if !ok {
+		return "", os.ErrNotExist
+	}
+	return value, nil
+}
+
+func (m *volatileDriveSecrets) Set(key, value string) error {
+	m.values[key] = value
+	return nil
+}
+
+func (m *volatileDriveSecrets) Delete(key string) error {
+	delete(m.values, key)
+	return nil
+}
+
 // keychainDriveSecrets stores secrets in macOS Keychain via /usr/bin/security,
 // with environment variable fallback for tests/headless environments.
 type keychainDriveSecrets struct {
@@ -185,7 +205,11 @@ func NewGoogleDriveClient(configPath string, secrets driveSecretStore) *GoogleDr
 		configPath = DefaultDriveConfigPath()
 	}
 	if secrets == nil {
-		secrets = newKeychainDriveSecrets()
+		if os.Getenv("REEL_STUDIO_TEST_MODE") == "1" {
+			secrets = &volatileDriveSecrets{values: map[string]string{}}
+		} else {
+			secrets = newKeychainDriveSecrets()
+		}
 	}
 	return &GoogleDriveClient{
 		configPath:    configPath,

@@ -1,9 +1,57 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+func TestTestModeMarkerAndIsolation(t *testing.T) {
+	app := t.TempDir()
+	executable := filepath.Join(app, "Contents", "MacOS", "muse-tv")
+	marker := filepath.Join(app, "Contents", "Resources", testModeMarker)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "darwin" {
+		if testModeEnabled(executable, nil) {
+			t.Fatal("missing marker enabled test mode")
+		}
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !testModeEnabled(executable, nil) {
+			t.Fatal("bundle marker did not enable test mode")
+		}
+	}
+	if !testModeEnabled(executable, []string{"REEL_STUDIO_TEST_MODE=1"}) {
+		t.Fatal("environment entry did not enable test mode")
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	defaultRoot := filepath.Join(home, ".reel-kit", "studio-desktop")
+	for _, root := range []string{defaultRoot, filepath.Join(defaultRoot, "nested")} {
+		if _, err := startupStudioRoot("1", root); err == nil {
+			t.Fatalf("accepted default or child data root %q", root)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(defaultRoot), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "default-link")
+	if err := os.Symlink(filepath.Dir(defaultRoot), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startupStudioRoot("1", filepath.Join(link, filepath.Base(defaultRoot), "nested")); err == nil {
+		t.Fatal("accepted symlink into the default workspace")
+	}
+	if _, err := testDataRoot("", home); err != nil {
+		t.Fatalf("default test data root rejected: %v", err)
+	}
+}
 
 func TestStartupStudioRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "isolated")
