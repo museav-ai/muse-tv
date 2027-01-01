@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -37,6 +38,39 @@ type systemSecrets struct{}
 func (systemSecrets) Get(s, a string) (string, error) { return keyring.Get(s, a) }
 func (systemSecrets) Set(s, a, k string) error        { return keyring.Set(s, a, k) }
 func (systemSecrets) Delete(s, a string) error        { return keyring.Delete(s, a) }
+
+type memorySecrets struct {
+	mu     sync.Mutex
+	values map[string]string
+}
+
+func (m *memorySecrets) Get(service, account string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key, ok := m.values[service+"/"+account]
+	if !ok {
+		return "", keyring.ErrNotFound
+	}
+	return key, nil
+}
+
+func (m *memorySecrets) Set(service, account, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.values[service+"/"+account] = key
+	return nil
+}
+
+func (m *memorySecrets) Delete(service, account string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	name := service + "/" + account
+	if _, ok := m.values[name]; !ok {
+		return keyring.ErrNotFound
+	}
+	delete(m.values, name)
+	return nil
+}
 func (e *Engine) secrets() secretStore {
 	if e.aiSecrets != nil {
 		return e.aiSecrets

@@ -219,13 +219,23 @@ func (a *App) InstallUpdate(assetURL string) error {
 		}
 		return nil
 	}, func(app string) error {
-		return exec.Command("open", "-n", app).Run()
+		args := updaterLaunchArgs(app, a.isTestMode(), a.testDataDir)
+		return exec.Command(args[0], args[1:]...).Run()
 	}); err != nil {
 		return err
 	}
 	_ = os.Remove(tmpPath)
 	os.Exit(0)
 	return nil
+}
+
+func updaterLaunchArgs(app string, testMode bool, dataDir string) []string {
+	args := []string{"open", "-n"}
+	if testMode {
+		args = append(args, "--env", "REEL_STUDIO_TEST_MODE=1")
+		args = append(args, "--env", "REEL_STUDIO_DATA_DIR="+dataDir)
+	}
+	return append(args, app)
 }
 
 func applyUpdateArchive(archivePath, currentApp string, verify func(string) error, launch func(string) error) error {

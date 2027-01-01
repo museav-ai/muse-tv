@@ -29,6 +29,7 @@ check '界面回归脚本在仓库里' test -f scripts/run-ui-regression.sh
 if [[ $# -ge 1 ]]; then
   pkg=$1
   step "包 $pkg"
+  check '正式包不含测试模式标记' bash scripts/check-release-package.sh "$pkg"
   version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$pkg/muse-tv.app/Contents/Info.plist")
   check '归档与校验和在' test -f "$pkg/muse-tv-${version}-darwin-arm64.zip"
   check '校验和通过' bash -c "cd '$pkg' && shasum -a 256 -c SHA256SUMS"

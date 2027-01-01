@@ -29,11 +29,15 @@ scripts/package.sh 打成下载即用的 .app（把运行时打进 Contents/Reso
 ## 开发
 
 ```bash
-# 起一套隔离数据的工作台，端口自己挑，不会跟人撞车。
-REEL_STUDIO_RUNTIME=../reel-studio/resources/darwin-arm64 \
-REEL_STUDIO_HOME=$(mktemp -d) \
-  go run . dev
+# 指定隔离工作台目录启动桌面端。
+REEL_STUDIO_TEST_MODE=1 REEL_STUDIO_DATA_DIR="$(mktemp -d)" go run .
 ```
+
+测试副本打包时给 `scripts/package.sh` 追加 `--test`，启动时必须通过
+`REEL_STUDIO_DATA_DIR` 指定隔离目录。通过 `open -n --env HOME=<临时 HOME> --stdout <日志文件> --stderr <错误文件> <测试副本.app>`
+启动；若测试副本标记已生效但没给数据目录，应用会退出并把原因写到错误文件。
+日志中的 `工作台数据目录：...` 是实际使用目录。测试模式不发送匿名统计，Google
+Drive 和 AI 密钥只保存在进程内存。
 
 ## 打包（下载即用）
 

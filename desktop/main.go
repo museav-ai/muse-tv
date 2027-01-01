@@ -9,6 +9,7 @@ import (
 	"embed"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -20,8 +21,39 @@ import (
 var assets embed.FS
 
 func main() {
-	app := NewApp()
-	err := wails.Run(&options.App{
+	executable, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
+		os.Exit(1)
+	}
+	isTestMode, root, err := resolveStartupDataDir(executable, os.Environ())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
+		os.Exit(1)
+	}
+	if isTestMode {
+		if err := os.Setenv("REEL_STUDIO_TEST_MODE", "1"); err != nil {
+			fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
+			os.Exit(1)
+		}
+		if err := os.Setenv("MUSE_TV_CONFIG_DIR", filepath.Join(root, "config")); err != nil {
+			fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", err)
+			os.Exit(1)
+		}
+	}
+	app := NewAppAt(root)
+	app.testMode = isTestMode
+	if isTestMode {
+		app.testDataDir = root
+	}
+	if isTestMode && app.engine.store == nil {
+		fmt.Fprintln(os.Stderr, "muse-tv 启动失败：", app.engine.note)
+		os.Exit(1)
+	}
+	if app.engine.store != nil {
+		fmt.Printf("工作台数据目录：%s\n", app.engine.store.Root())
+	}
+	err = wails.Run(&options.App{
 		Title:     "muse-tv",
 		Width:     1280,
 		Height:    840,

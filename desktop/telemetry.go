@@ -188,6 +188,9 @@ func (a *App) telemetryRoot() string {
 }
 
 func (a *App) GetTelemetryEnabled() bool {
+	if a.isTestMode() {
+		return false
+	}
 	if a.telemetryRoot() == "" {
 		return false
 	}
@@ -196,6 +199,9 @@ func (a *App) GetTelemetryEnabled() bool {
 }
 
 func (a *App) SetTelemetryEnabled(enabled bool) error {
+	if a.isTestMode() {
+		return nil
+	}
 	root := a.telemetryRoot()
 	if root == "" {
 		return errNoStore
@@ -215,6 +221,9 @@ func (a *App) SetTelemetryEnabled(enabled bool) error {
 }
 
 func (a *App) emitTelemetry(event string, properties map[string]string) {
+	if a.isTestMode() {
+		return
+	}
 	root := a.telemetryRoot()
 	if root == "" {
 		return

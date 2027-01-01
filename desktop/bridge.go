@@ -21,6 +21,8 @@ import (
 // 真正的本地控制台 UI，不再跳转到任何工作台地址）。
 type App struct {
 	engine           *Engine
+	testMode         bool
+	testDataDir      string
 	ctx              context.Context
 	telemetryMu      sync.Mutex
 	telemetryCancels map[uint64]context.CancelFunc
@@ -28,8 +30,14 @@ type App struct {
 
 // NewApp 造一个桌面壳。
 func NewApp() *App {
-	return &App{engine: NewEngine()}
+	return NewAppAt(DefaultStudioRoot())
 }
+
+func NewAppAt(root string) *App {
+	return &App{engine: NewEngineAt(root)}
+}
+
+func (a *App) isTestMode() bool { return a != nil && a.testMode }
 
 // startup 是窗口起来时做的事：拉起任务队列 worker，其余零 HTTP 无子进程要拉起。
 func (a *App) startup(ctx context.Context) {
