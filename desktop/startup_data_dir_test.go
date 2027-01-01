@@ -28,6 +28,7 @@ func TestStartupStudioRoot(t *testing.T) {
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	got, err = startupStudioRoot("", "")
 	want := filepath.Join(home, ".reel-kit", "studio-desktop")
 	if err != nil || got != want {
