@@ -28,7 +28,11 @@ type App struct {
 
 // NewApp 造一个桌面壳。
 func NewApp() *App {
-	return &App{engine: NewEngine()}
+	return NewAppAt(DefaultStudioRoot())
+}
+
+func NewAppAt(root string) *App {
+	return &App{engine: NewEngineAt(root)}
 }
 
 // startup 是窗口起来时做的事：拉起任务队列 worker，其余零 HTTP 无子进程要拉起。
